@@ -16,6 +16,7 @@ import SettingsPage from './pages/SettingsPage.jsx';
 import PasswordResetPage from './pages/PasswordResetPage.jsx';
 import CaptionIdeasPage from './pages/CaptionIdeasPage.jsx';
 import PublicMetadata from './public-metadata.jsx';
+import SeoGuidePage from './pages/SeoGuidePage.jsx';
 
 function App() {
   return (
@@ -28,6 +29,7 @@ function App() {
         <Route path="/result" element={<ResultRoute />} />
         <Route path="/intro" element={<Navigate to="/" replace />} />
         <Route path="/guide" element={<GuidePage />} />
+        <Route path="/guide/:topic" element={<SeoGuidePage />} />
         <Route path="/payment" element={<PaymentPage />} />
         <Route path="/payment/success" element={<PaymentSuccessPage />} />
         <Route path="/payment/fail" element={<PaymentFailPage />} />

@@ -15,7 +15,11 @@ async function startStaticTestServer(t) {
   await mkdir(join(distPath, 'public-pages'));
   await writeFile(join(distPath, 'index.html'), '<!doctype html><title>home</title><main>home</main>');
   await writeFile(join(distPath, 'spa.html'), '<!doctype html><title>app</title><div id="root"></div>');
-  await Promise.all(publicPages.filter((page) => page.path !== '/').map((page) => writeFile(join(distPath, 'public-pages', `${page.path.slice(1)}.html`), `<!doctype html><title>${page.path}</title><main>${page.path}</main>`)));
+  await Promise.all(publicPages.filter((page) => page.path !== '/').map(async (page) => {
+    const filePath = join(distPath, 'public-pages', `${page.path.slice(1)}.html`);
+    await mkdir(join(filePath, '..'), { recursive: true });
+    await writeFile(filePath, `<!doctype html><title>${page.path}</title><main>${page.path}</main>`);
+  }));
   await writeFile(join(distPath, 'asset.js'), 'asset');
   await writeFile(join(distPath, `${indexNowKey}.txt`), indexNowKey);
   const app = express(); addStaticSiteRoutes(app, distPath);

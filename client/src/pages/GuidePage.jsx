@@ -79,9 +79,9 @@ export default function GuidePage() {
         <p className="workspace-kicker">USER GUIDE</p>
         <div className="info-heading__row">
           <div>
-            <h1 id="guide-title" className="workspace-title">음성 파일에서 자막까지</h1>
+            <h1 id="guide-title" className="workspace-title">자동 자막 만들기와 Premiere Pro SRT 가져오기</h1>
             <p className="workspace-description">
-              프리미어 자막 작업 자동화는 음성·영상에서 자동 자막을 만든 뒤, SRT 파일을 Premiere Pro로 가져오는 흐름으로 진행합니다. 업로드부터 편집·다운로드까지 순서대로 확인하세요.
+              음성·영상에서 자막을 만든 뒤 검토하고 Premiere Pro에 SRT를 가져오는 방법입니다. 자동 자막과 화자 구분 안내도 확인하세요.
             </p>
           </div>
           <div className="info-heading__actions">
@@ -98,6 +98,11 @@ export default function GuidePage() {
             {step.title}
           </a>
         ))}
+      </nav>
+      <nav aria-label="자막 작업별 안내" className="info-anchor-nav">
+        <Link to="/guide/premiere-srt">Premiere Pro SRT 가져오기</Link>
+        <Link to="/guide/auto-subtitles">자동 자막 만들기</Link>
+        <Link to="/guide/speaker-separation">화자별 자막 구분</Link>
       </nav>
       <p><a href="#guide-answers">자동 자막 질문과 답변 바로가기</a></p>
 

@@ -65,19 +65,22 @@ const withContext = (node) => Object.freeze({ '@context': 'https://schema.org', 
 
 const pageDefinitions = [
   { path: '/', title: '자동 자막 생성·SRT 변환 | PR-text 프리뷰 자막 머신', description: '음성·영상에서 자동 자막을 만들고 직접 편집하세요. CapCut·Premiere Pro에서 불러올 수 있는 SRT와 TXT·ASS로 내려받을 수 있습니다.', structuredData: withContext(webApplication) },
-  { path: '/guide', title: '프리미어 자막 작업 자동화·SRT 사용법 | PR-text', description: '음성·영상에서 자동 자막을 생성하고 SRT로 내려받아 Premiere Pro로 가져오는 방법을 확인하세요. 업로드부터 자막 편집까지 단계별로 안내합니다.', structuredData: withContext(howTo) },
+  { path: '/guide', title: '자동 자막 만드는 법과 프리미어 SRT 가져오기 | PR-text', description: '음성·영상 파일을 자막으로 변환하고 편집한 뒤 Premiere Pro에 SRT를 가져오는 방법을 안내합니다. 자동 자막과 화자 구분 절차도 확인하세요.', structuredData: withContext(howTo) },
+  { path: '/guide/premiere-srt', title: '프리미어 프로 SRT 자막 넣기 | PR-text', description: 'Premiere Pro 프로젝트 패널에서 SRT를 가져와 시퀀스 자막 트랙에 놓는 순서와 시작 위치, 싱크 확인 방법을 설명합니다.' },
+  { path: '/guide/auto-subtitles', title: '자동 자막 만들기와 자막 자동화 | PR-text', description: '음성 또는 영상에서 자동 자막을 만들고, 원문 유지나 문장 다듬기를 선택해 검토한 뒤 SRT·TXT·ASS로 저장하는 순서입니다.' },
+  { path: '/guide/speaker-separation', title: '화자 분리 자막 만들기 | PR-text', description: '한 녹음 안에서 여러 사람의 대사를 화자별로 구분합니다. 사람마다 별도 파일을 변환하는 묶음 작업과 차이를 설명합니다.' },
   { path: '/payment', title: '변환 시간 요금 | 프리뷰 자막 머신', description: '필요한 만큼 충전해 음성과 영상 파일을 자막으로 변환하세요. 프리뷰 자막 머신의 변환 시간 요금을 확인할 수 있습니다.' },
   { path: '/support', title: '고객센터와 자주 묻는 질문 | 프리뷰 자막 머신', description: '지원 파일 형식, Premiere Pro·CapCut 사용, 자막 편집, 변환 시간과 파일 보관 기준을 확인하세요. 이메일 문의는 평일 10시부터 18시까지 받습니다.', structuredData: withContext(faqPage) },
   { path: '/terms', title: '이용약관 | 프리뷰 자막 머신', description: '프리뷰 자막 머신 서비스 이용약관과 환불 기준을 확인하세요. 충전한 변환 시간의 유효기간과 미사용분 환불 조건을 함께 안내합니다.' },
   { path: '/privacy', title: '개인정보처리방침 | 프리뷰 자막 머신', description: '프리뷰 자막 머신이 처리하는 개인정보와 음성·영상 파일의 보관 기준을 확인하세요. 원본 파일은 변환에만 사용하고 영구 저장하지 않습니다.' },
 ];
-const priorities = ['1.0', '0.8', '0.7', '0.5', '0.3', '0.3'];
+const priorities = { '/': '1.0', '/guide': '0.8', '/guide/premiere-srt': '0.7', '/guide/auto-subtitles': '0.7', '/guide/speaker-separation': '0.7', '/payment': '0.7', '/support': '0.5', '/terms': '0.3', '/privacy': '0.3' };
 
 export const publicPages = Object.freeze(pageDefinitions.map((page) => Object.freeze({ ...page, canonicalUrl: `${siteUrl}${page.path}`, ogImage: `${siteUrl}/og-image.jpg` })));
 export const publicPageByPath = new Map(publicPages.map((page) => [page.path, page]));
 export const organizationStructuredData = organization;
 export const homeStructuredData = publicPageByPath.get('/').structuredData;
-export const sitemapXml = () => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${publicPages.map((page, index) => `  <url><loc>${page.canonicalUrl}</loc><priority>${priorities[index]}</priority></url>`).join('\n')}\n</urlset>\n`;
+export const sitemapXml = () => `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${publicPages.map((page) => `  <url><loc>${page.canonicalUrl}</loc><priority>${priorities[page.path] ?? '0.3'}</priority></url>`).join('\n')}\n</urlset>\n`;
 export function publicPageForPath(pathname) { return publicPageByPath.get(pathname) ?? null; }
 
 // /llms.txt is a plain-language site guide for systems that choose to use it.
