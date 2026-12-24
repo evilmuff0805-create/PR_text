@@ -3,7 +3,7 @@ import { performance } from 'perf_hooks';
 import { fileURLToPath } from 'url';
 import { resolve } from 'path';
 
-export const MODELS = ['gpt-4o', 'gpt-5.6-luna'];
+export const MODELS = ['gpt-6-luna', 'gpt-5.6-luna'];
 
 const PLAN_REVENUE_KRW_PER_MINUTE = {
   basic: 59,
@@ -139,10 +139,11 @@ function sumUsage(results) {
     return {
       promptTokens: total.promptTokens + (usage.promptTokens || 0),
       cachedTokens: total.cachedTokens + (usage.cachedTokens || 0),
+      cacheWriteTokens: total.cacheWriteTokens + (usage.cacheWriteTokens || 0),
       completionTokens: total.completionTokens + (usage.completionTokens || 0),
       totalTokens: total.totalTokens + (usage.totalTokens || 0),
     };
-  }, { promptTokens: 0, cachedTokens: 0, completionTokens: 0, totalTokens: 0 });
+  }, { promptTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, completionTokens: 0, totalTokens: 0 });
 }
 
 function summarizeRuns(results) {

@@ -175,6 +175,7 @@ export function createCaptionIdeasRouter({
         durationMs: generation.durationMs,
         promptTokens: generation.usage.promptTokens,
         cachedTokens: generation.usage.cachedTokens,
+        cacheWriteTokens: generation.usage.cacheWriteTokens,
         completionTokens: generation.usage.completionTokens,
         estimatedCostUsd: generation.estimatedCostUsd,
         creditsCharged: Number(result.credits_charged),
