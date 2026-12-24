@@ -100,7 +100,8 @@ export async function analyzeLocalStartRanges(buffer, {
     && budget.totalSeconds + seconds <= LIMITS.maxTotalWindowSeconds && budget.decodedBytes + bytes <= LIMITS.maxDecodedBytes
     && !signal?.aborted && Date.now() < budget.deadline;
   try {
-    const wave = parseNativeWave(buffer);
+    const wave = parseNativeWave(buffer, { signal, deadline: budget.deadline });
+    if (signal?.aborted || Date.now() >= budget.deadline) return unavailable(signal?.aborted ? 'aborted' : 'analysis_limit');
     if (wave) {
       for (let index = 0; index < ranges.length; index += 1) {
         const range = ranges[index];
@@ -129,9 +130,11 @@ export async function analyzeLocalStartRanges(buffer, {
     }
     // Unsupported or malformed native files may not gain evidence by repair.
     if (buffer.toString('ascii', 0, 4) === 'RIFF' || !/\.mp3$/iu.test(String(originalname ?? ''))) return unavailable('unsupported_audio');
+    if (buffer.length > LIMITS.maxMp3InputBytes) return unavailable('compressed_input_limit');
     const input = join(tmpdir(), `local-start-${randomUUID()}.mp3`);
     files.push(input);
     await writeFile(input, buffer, { signal });
+    if (signal?.aborted || Date.now() >= budget.deadline) return unavailable(signal?.aborted ? 'aborted' : 'analysis_limit');
     const response = await runProcess('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
       'stream=codec_name,sample_fmt,sample_rate,channels,start_time:format=duration', '-of', 'json', input], options());
     const probe = JSON.parse(response.stdout), stream = probe.streams?.[0];
@@ -140,7 +143,7 @@ export async function analyzeLocalStartRanges(buffer, {
       || !Number.isSafeInteger(rate) || rate < 1 || rate > 384_000 || !Number.isSafeInteger(channels) || channels < 1 || channels > 64
       || !finite(duration) || duration <= 0) return unavailable('unsupported_decode_format');
     if (Date.now() >= budget.deadline || signal?.aborted) return unavailable(signal?.aborted ? 'aborted' : 'analysis_limit');
-    const hints = await runProcess('ffmpeg', ['-nostdin', '-hide_banner', '-nostats', '-threads', '1', '-filter_threads', '1', '-c:a', 'mp3float', '-i', input,
+    const hints = await runProcess('ffmpeg', ['-nostdin', '-xerror', '-hide_banner', '-nostats', '-threads', '1', '-filter_threads', '1', '-c:a', 'mp3float', '-i', input,
       '-map', '0:a:0', '-vn', '-sn', '-dn', '-af', 'asetpts=PTS-STARTPTS,silencedetect=noise=-50dB:d=0.5:mono=1', '-f', 'null', '-'], options());
     const intervals = quietHints(hints.stderr, channels, duration, { signal, deadline: budget.deadline });
     if (!intervals) return unavailable(signal?.aborted ? 'aborted' : Date.now() >= budget.deadline ? 'analysis_limit' : 'candidate_analysis_unavailable');
@@ -172,7 +175,7 @@ export async function analyzeLocalStartRanges(buffer, {
       try {
         // Decode from the first audio sample and trim by integer frame indices.
         // In particular, do not use input/output -ss or subtract MP3 start_time.
-        await runProcess('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-c:a', 'mp3float', '-i', input,
+        await runProcess('ffmpeg', ['-nostdin', '-xerror', '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-c:a', 'mp3float', '-i', input,
           '-map', '0:a:0', '-vn', '-sn', '-dn', '-af', `atrim=start_sample=${first}:end_sample=${last},asetpts=PTS-STARTPTS`,
           '-c:a', 'pcm_f64le', '-threads', '1', '-fs', String(bytes + 4096), '-y', output], options());
         if ((await stat(output)).size > bytes + 4096) throw new Error('decode size');

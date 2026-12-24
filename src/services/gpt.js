@@ -3,16 +3,17 @@ import { estimateCorrectionCostUsd, normalizeTokenUsage } from './correction-pri
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const DEFAULT_CORRECTION_MODEL = 'gpt-6-luna';
-const CORRECTION_FALLBACK_MODEL = 'gpt-4o';
-const LUNA_CORRECTION_MODELS = new Set([DEFAULT_CORRECTION_MODEL, 'gpt-5.6-luna']);
+const CORRECTION_FALLBACK_MODEL = 'gpt-5.6-luna';
+const TRANSLATION_MODEL = 'gpt-6-luna';
+const LUNA_CORRECTION_MODELS = new Set([DEFAULT_CORRECTION_MODEL, CORRECTION_FALLBACK_MODEL]);
 
 export function getCorrectionModel() {
   const configured = process.env.GPT_CORRECTION_MODEL?.trim();
   return configured || DEFAULT_CORRECTION_MODEL;
 }
 
-export function shouldFallbackToGpt4o(error, model) {
-  return LUNA_CORRECTION_MODELS.has(model) && [400, 403, 404].includes(error?.status);
+export function shouldFallbackCorrectionModel(error, model) {
+  return model === DEFAULT_CORRECTION_MODEL && [400, 403, 404].includes(error?.status);
 }
 
 export function buildCorrectionRequest(text, model, options = {}) {
@@ -80,7 +81,7 @@ export async function correctTextWithUsage(text, language, options = {}) {
     try {
       response = await requestCorrection(text, model, options);
     } catch (error) {
-      if (!shouldFallbackToGpt4o(error, model)) throw error;
+      if (!shouldFallbackCorrectionModel(error, model)) throw error;
 
       fallbackUsed = true;
       model = CORRECTION_FALLBACK_MODEL;
@@ -116,11 +117,12 @@ async function requestGrammarJson(requestedRequest, signal) {
   try {
     response = await openai.chat.completions.create(request, { signal, maxRetries: 0 });
   } catch (error) {
-    if (!shouldFallbackToGpt4o(error, model)) throw error;
+    if (!shouldFallbackCorrectionModel(error, model)) throw error;
     model = CORRECTION_FALLBACK_MODEL;
     request.model = model;
-    delete request.reasoning_effort;
-    request.temperature = 0.3;
+    request.reasoning_effort = 'medium';
+    delete request.temperature;
+    delete request.top_p;
     response = await openai.chat.completions.create(request, { signal, maxRetries: 0 });
   }
   const invalidResponse = (message) => Object.assign(new Error(message), { code: 'INVALID_GRAMMAR_RESPONSE' });
@@ -183,8 +185,8 @@ export async function polishKoreanGrammarLines(lines, options = {}) {
 export async function translateToEnglish(text) {
   try {
     const response = await withRetry(() => openai.chat.completions.create({
-      model: 'gpt-4o',
-      temperature: 0.3,
+      model: TRANSLATION_MODEL,
+      reasoning_effort: 'medium',
       messages: [
         {
           role: 'system',
@@ -202,8 +204,8 @@ export async function translateToEnglish(text) {
 export async function translateToKorean(text, sourceLanguage) {
   try {
     const response = await withRetry(() => openai.chat.completions.create({
-      model: 'gpt-4o',
-      temperature: 0.3,
+      model: TRANSLATION_MODEL,
+      reasoning_effort: 'medium',
       messages: [
         {
           role: 'system',

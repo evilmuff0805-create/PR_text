@@ -11,7 +11,10 @@ import { mergeSubtitleReviews } from './subtitle-review.js';
 
 const execFileAsync = promisify(execFile);
 export const LOCAL_TRANSCRIPT_LIMITS = Object.freeze({
-  maxAudioBytes: 32 * 1024 * 1024, maxDecodedBytes: 32 * 1024 * 1024,
+  // Native WAV is already resident: inspect only bounded ranges without copying
+  // it. Compressed input also occupies a temporary file, so give it a lower cap.
+  maxAudioBytes: 150 * 1024 * 1024, maxMp3InputBytes: 64 * 1024 * 1024,
+  maxDecodedBytes: 32 * 1024 * 1024, maxWaveChunks: 4096,
   timeoutMs: 10_000, maxThreads: 1, maxWindows: 12, maxWindowSeconds: 20,
   maxTotalWindowSeconds: 60, paddingSeconds: .25, maxSegments: 20_000,
 });
@@ -39,7 +42,7 @@ const groupId = text => `repeat_${createHash('sha256').update(text).digest('hex'
 
 // Parse native samples directly. PCM16 conversion, resampling, downmixing,
 // threshold filters, padding, and noise gates must never establish exact zero.
-export function parseNativeWave(buffer) {
+export function parseNativeWave(buffer, { signal, deadline = Infinity } = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 44 || buffer.toString('ascii', 0, 4) !== 'RIFF'
     || buffer.toString('ascii', 8, 12) !== 'WAVE') return null;
   const limit = buffer.readUInt32LE(4) + 8;
@@ -47,7 +50,9 @@ export function parseNativeWave(buffer) {
   let format;
   let data;
   let cursor = 12;
+  let chunks = 0;
   while (cursor + 8 <= limit) {
+    if (++chunks > LOCAL_TRANSCRIPT_LIMITS.maxWaveChunks || signal?.aborted || Date.now() >= deadline) return null;
     const name = buffer.toString('ascii', cursor, cursor + 4);
     const size = buffer.readUInt32LE(cursor + 4);
     const start = cursor + 8;
@@ -83,17 +88,18 @@ export function parseNativeWave(buffer) {
   return { ...format, ...data, frames: data.size / format.blockAlign };
 }
 
-function measureSamples(buffer, wave, start, end) {
+function measureSamples(buffer, wave, start, end, options) {
   const first = Math.floor(start * wave.sampleRate);
   // The file's exact duration already has an integer frame boundary. Do not
   // multiply it back into a spurious extra frame (e.g. 2.2 * 48,000).
   const last = end === wave.frames / wave.sampleRate ? wave.frames : Math.ceil(end * wave.sampleRate);
-  return measureFrames(buffer, wave, first, last);
+  return measureFrames(buffer, wave, first, last, options);
 }
 
-function measureFrames(buffer, wave, first, last) {
+function measureFrames(buffer, wave, first, last, { signal, deadline = Infinity } = {}) {
   if (first < 0 || last > wave.frames || last <= first) return 'unavailable';
   for (let frame = first; frame < last; frame += 1) {
+    if ((frame - first) % 4096 === 0 && (signal?.aborted || Date.now() >= deadline)) return 'unavailable';
     for (let channel = 0; channel < wave.channels; channel += 1) {
       const offset = wave.start + frame * wave.blockAlign + channel * wave.bytes;
       const sample = wave.encoding === 3
@@ -111,6 +117,7 @@ export async function analyzeExactSilenceRanges(buffer, { originalname, ranges =
   if (!ranges.length) return { measurements: [] };
   const unavailable = reason => ({ measurements: ranges.map(range => ({ ...range, status: 'unavailable', reason })) });
   if (!Buffer.isBuffer(buffer) || buffer.length > LOCAL_TRANSCRIPT_LIMITS.maxAudioBytes) return unavailable('audio_unavailable_or_limit');
+  if (ranges.length > LOCAL_TRANSCRIPT_LIMITS.maxSegments || Date.now() >= budget.deadline) return unavailable('analysis_limit');
   if (signal?.aborted) return unavailable('aborted');
   const release = tryAcquireLocalAudioAnalysis();
   if (!release) return unavailable('busy');
@@ -119,15 +126,18 @@ export async function analyzeExactSilenceRanges(buffer, { originalname, ranges =
   const initialBytes = budget.decodedBytes;
   const initialWindows = budget.windows;
   try {
-    const wave = parseNativeWave(buffer);
+    const wave = parseNativeWave(buffer, { signal, deadline });
+    if (signal?.aborted || Date.now() >= deadline) return unavailable(signal?.aborted ? 'aborted' : 'analysis_limit');
     let inputPath;
     let probe;
     if (!wave) {
       // A malformed/unsupported WAV cannot become evidence through repair.
       if (buffer.toString('ascii', 0, 4) === 'RIFF' || !/\.mp3$/iu.test(String(originalname ?? ''))) return unavailable('unsupported_audio');
+      if (buffer.length > LOCAL_TRANSCRIPT_LIMITS.maxMp3InputBytes) return unavailable('compressed_input_limit');
       inputPath = join(tmpdir(), `local-caption-${randomUUID()}.mp3`);
       files.push(inputPath);
-      await writeFile(inputPath, buffer);
+      await writeFile(inputPath, buffer, { signal });
+      if (signal?.aborted || Date.now() >= deadline) return unavailable(signal?.aborted ? 'aborted' : 'analysis_limit');
       const response = await runProcess('ffprobe', ['-v', 'error', '-select_streams', 'a:0',
         '-show_entries', 'stream=codec_name,sample_fmt,sample_rate,channels:format=duration', '-of', 'json', inputPath],
       { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 1024 * 1024, signal, windowsHide: true });
@@ -159,7 +169,7 @@ export async function analyzeExactSilenceRanges(buffer, { originalname, ranges =
           continue;
         }
         budget.decodedBytes += byteCount;
-        measurements.push({ ...result, status: measureSamples(buffer, wave, range.start, range.end) });
+        measurements.push({ ...result, status: measureSamples(buffer, wave, range.start, range.end, { signal, deadline }) });
         continue;
       }
       if (range.end > probe.duration) {
@@ -179,9 +189,11 @@ export async function analyzeExactSilenceRanges(buffer, { originalname, ranges =
       const outputPath = join(tmpdir(), `local-caption-${randomUUID()}.wav`);
       files.push(outputPath);
       try {
-        await runProcess('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-c:a', 'mp3float',
-          '-i', inputPath, '-ss', (first / probe.sampleRate).toFixed(9), '-t', (expectedFrames / probe.sampleRate).toFixed(9),
-          '-map', '0:a:0', '-vn', '-c:a', 'pcm_f64le', '-threads', '1', '-fs', String(expectedBytes + 4096), '-y', outputPath],
+        // Match the start verifier's sample origin. A decoder skipping a bad
+        // frame must never turn a later silence into evidence for this range.
+        await runProcess('ffmpeg', ['-nostdin', '-xerror', '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-c:a', 'mp3float',
+          '-i', inputPath, '-map', '0:a:0', '-vn', '-sn', '-dn', '-af', `atrim=start_sample=${first}:end_sample=${last},asetpts=PTS-STARTPTS`,
+          '-c:a', 'pcm_f64le', '-threads', '1', '-fs', String(expectedBytes + 4096), '-y', outputPath],
         { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 4 * 1024 * 1024, signal, windowsHide: true });
         const size = (await stat(outputPath)).size;
         if (size > expectedBytes + 4096) throw new Error('decoded size limit');
@@ -189,7 +201,7 @@ export async function analyzeExactSilenceRanges(buffer, { originalname, ranges =
         const decodedWave = parseNativeWave(decoded);
         if (!decodedWave || decodedWave.encoding !== 3 || decodedWave.bits !== 64 || decodedWave.channels !== probe.channels
           || decodedWave.sampleRate !== probe.sampleRate || decodedWave.frames !== expectedFrames) throw new Error('decoded range incomplete');
-        measurements.push({ ...result, status: measureFrames(decoded, decodedWave, 0, expectedFrames) });
+        measurements.push({ ...result, status: measureFrames(decoded, decodedWave, 0, expectedFrames, { signal, deadline }) });
       } catch {
         measurements.push({ ...result, reason: 'decode_failed' });
       } finally {

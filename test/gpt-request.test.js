@@ -4,7 +4,7 @@ import OpenAI from 'openai';
 
 process.env.OPENAI_API_KEY ||= 'test-key';
 
-const { buildCorrectionRequest, shouldFallbackToGpt4o, getCorrectionModel,
+const { buildCorrectionRequest, shouldFallbackCorrectionModel, getCorrectionModel,
   correctTextWithUsage, translateToEnglish, translateToKorean,
   rewriteKoreanSentenceLines, verifyKoreanSentenceLines } = await import('../src/services/gpt.js');
 
@@ -99,13 +99,11 @@ test('sentence rewrite and independent verifier prompts require grammatical and 
   assert.match(prompts[1], /맞춤법·띄어쓰기·문장부호의 명백한 개선도 허용/);
 });
 
-test('only Luna client errors use the gpt-4o fallback', () => {
-  for (const model of ['gpt-6-luna', 'gpt-5.6-luna']) {
-    for (const status of [400, 403, 404]) assert.equal(shouldFallbackToGpt4o({ status }, model), true);
-    for (const status of [401, 429, 500, 503, undefined]) assert.equal(shouldFallbackToGpt4o({ status }, model), false);
-  }
-  for (const model of ['gpt-4o', 'custom-model', undefined]) {
-    assert.equal(shouldFallbackToGpt4o({ status: 400 }, model), false);
+test('only GPT-6 Luna support errors select the GPT-5.6 Luna fallback', () => {
+  for (const status of [400, 403, 404]) assert.equal(shouldFallbackCorrectionModel({ status }, 'gpt-6-luna'), true);
+  for (const status of [401, 429, 500, 503, undefined]) assert.equal(shouldFallbackCorrectionModel({ status }, 'gpt-6-luna'), false);
+  for (const model of ['gpt-5.6-luna', 'gpt-4o', 'custom-model', undefined]) {
+    for (const status of [400, 403, 404]) assert.equal(shouldFallbackCorrectionModel({ status }, model), false);
   }
 });
 
@@ -152,25 +150,26 @@ test('the actual correction path sends the default and legacy model payloads and
   }
 });
 
-test('both Luna aliases retain retries and use only the pinned GPT-4o support-error fallback', async t => {
+test('GPT-6 Luna retains retries and uses the pinned GPT-5.6 Luna support-error fallback', async t => {
   skipRetryDelays(t);
   t.mock.method(console, 'warn', () => {});
   const requests = [];
   t.mock.method(OpenAI.prototype, 'post', async (path, { body }) => {
     requests.push(body);
-    if (body.model !== 'gpt-4o') throw Object.assign(new Error('synthetic unavailable model'), { status: 404 });
+    if (body.model !== 'gpt-5.6-luna') throw Object.assign(new Error('synthetic unavailable model'), { status: 404 });
     return sdkResponse();
   });
-  for (const model of ['gpt-6-luna', 'gpt-5.6-luna']) {
+  for (const model of ['gpt-6-luna']) {
     requests.length = 0;
     const result = await correctTextWithUsage('테스트 자막', 'ko', { model });
     assert.equal(result.requestedModel, model);
-    assert.equal(result.model, 'gpt-4o');
+    assert.equal(result.model, 'gpt-5.6-luna');
     assert.equal(result.fallbackUsed, true);
-    assert.deepEqual(requests.map(r => r.model), [model, model, model, 'gpt-4o']);
-    assert.equal(requests[3].temperature, 0.3);
-    assert.equal('reasoning_effort' in requests[3], false);
-    assert.equal(result.estimatedCostUsd, 0.00725);
+    assert.deepEqual(requests.map(r => r.model), [model, model, model, 'gpt-5.6-luna']);
+    assert.equal(requests[3].reasoning_effort, 'medium');
+    assert.equal('temperature' in requests[3], false);
+    assert.equal('top_p' in requests[3], false);
+    assert.equal(result.estimatedCostUsd, 0.000779);
   }
 });
 
@@ -192,16 +191,77 @@ test('rate-limit and empty responses never change the selected correction model'
   assert.deepEqual(requests, ['gpt-6-luna']);
 });
 
-test('both translation request paths remain on GPT-4o with their existing sampling', async t => {
+test('explicit GPT-5.6 Luna errors do not retry the same model as a fallback', async t => {
+  skipRetryDelays(t);
+  const requests = [];
+  let status = 400;
+  t.mock.method(OpenAI.prototype, 'post', async (path, { body }) => {
+    requests.push(body.model);
+    throw Object.assign(new Error('synthetic unavailable model'), { status });
+  });
+  for (status of [400, 403, 404]) {
+    requests.length = 0;
+    await assert.rejects(correctTextWithUsage('테스트 자막', 'ko', { model: 'gpt-5.6-luna' }));
+    assert.deepEqual(requests, ['gpt-5.6-luna', 'gpt-5.6-luna', 'gpt-5.6-luna']);
+  }
+});
+
+test('grammar rewrite and verifier fallback retain medium reasoning, JSON format and request contents', async t => {
+  const saved = process.env.GPT_CORRECTION_MODEL;
+  const requests = [];
+  t.mock.method(OpenAI.prototype, 'post', async (path, { body }) => {
+    requests.push(structuredClone(body));
+    if (body.model === 'gpt-6-luna') throw Object.assign(new Error('synthetic support error'), { status: 403 });
+    return sdkResponse(requests.length === 2
+      ? JSON.stringify({ groups: [{ lines: ['문장입니다'] }] })
+      : JSON.stringify({ accepted: [true] }));
+  });
+  try {
+    delete process.env.GPT_CORRECTION_MODEL;
+    const source = [['문장입니다']];
+    const rewritten = await rewriteKoreanSentenceLines(source);
+    const verified = await verifyKoreanSentenceLines(source, source);
+    for (const result of [rewritten, verified]) {
+      assert.equal(result.requestedModel, 'gpt-6-luna');
+      assert.equal(result.model, 'gpt-5.6-luna');
+      assert.equal(result.fallbackUsed, true);
+    }
+    assert.deepEqual(requests.map(r => r.model), ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-6-luna', 'gpt-5.6-luna']);
+    assert.ok(requests.every(r => r.reasoning_effort === 'medium' && !('temperature' in r) && !('top_p' in r)));
+    for (const index of [0, 2]) {
+      assert.deepEqual(requests[index].messages, requests[index + 1].messages);
+      assert.deepEqual(requests[index + 1].response_format, { type: 'json_object' });
+    }
+    process.env.GPT_CORRECTION_MODEL = 'gpt-5.6-luna';
+    requests.length = 0;
+    t.mock.method(OpenAI.prototype, 'post', async (path, { body }) => {
+      requests.push(body);
+      throw Object.assign(new Error('synthetic support error'), { status: 404 });
+    });
+    await assert.rejects(rewriteKoreanSentenceLines(source));
+    await assert.rejects(verifyKoreanSentenceLines(source, source));
+    assert.deepEqual(requests.map(r => r.model), ['gpt-5.6-luna', 'gpt-5.6-luna']);
+  } finally {
+    if (saved === undefined) delete process.env.GPT_CORRECTION_MODEL;
+    else process.env.GPT_CORRECTION_MODEL = saved;
+  }
+});
+
+test('both translation paths use GPT-6 Luna with medium reasoning and one request each', async t => {
   const requests = [];
   t.mock.method(OpenAI.prototype, 'post', async (path, { body }) => {
     requests.push(body);
-    return sdkResponse('translation');
+    return sdkResponse(requests.length === 1 ? '1: First line\n2: Second line' : '첫째 줄\n둘째 줄');
   });
-  await translateToEnglish('1: 테스트 자막');
-  await translateToKorean('synthetic input', 'English');
+  assert.equal(await translateToEnglish('1: 첫째 줄\n2: 둘째 줄'), '1: First line\n2: Second line');
+  assert.equal(await translateToKorean('First line\nSecond line', 'English'), '첫째 줄\n둘째 줄');
   assert.equal(requests.length, 2);
-  assert.ok(requests.every(r => r.model === 'gpt-4o' && r.temperature === 0.3 && !('reasoning_effort' in r)));
+  assert.ok(requests.every(r => r.model === 'gpt-6-luna' && r.reasoning_effort === 'medium'
+    && !('temperature' in r) && !('top_p' in r)));
+  assert.equal(requests[0].messages[1].content, '1: 첫째 줄\n2: 둘째 줄');
+  assert.match(requests[0].messages[0].content, /모든 번호를 유지하고 동일한 줄 수/);
+  assert.equal(requests[1].messages[1].content, 'First line\nSecond line');
+  assert.match(requests[1].messages[0].content, /English에서 자연스러운 한국어로 번역/);
 });
 
 test('context examples preserve each line and distinguish explicit mailing from attachment', () => {

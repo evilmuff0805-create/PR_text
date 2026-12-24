@@ -11,6 +11,7 @@ const {
   estimateCaptionIdeaCostUsd,
   generateCaptionIdeas,
   getCaptionIdeasModel,
+  normalizeCaptionIdeaUsage,
   normalizeCaptionIdeaContext,
   normalizeCaptionIdeas,
   shouldBlockModeration,
@@ -251,12 +252,25 @@ test('Luna cost estimate separates cached input and output tokens', () => {
     cachedTokens: 400,
     completionTokens: 100,
   });
-  assert.ok(Math.abs(cost - 0.00124) < Number.EPSILON);
+  assert.ok(Math.abs(cost - 0.000248) < Number.EPSILON);
   assert.equal(estimateCaptionIdeaCostUsd('another-model', {
     promptTokens: 1,
     cachedTokens: 0,
     completionTokens: 1,
   }), null);
+});
+
+test('idea costs account for cache writes only once and clamp impossible cache counts', () => {
+  const usage = normalizeCaptionIdeaUsage({
+    prompt_tokens: 1000, completion_tokens: 100,
+    prompt_tokens_details: { cached_tokens: 400, cache_write_tokens: 200 },
+  });
+  assert.equal(estimateCaptionIdeaCostUsd('gpt-5.6-luna', usage), 0.000258);
+  assert.equal(estimateCaptionIdeaCostUsd('gpt-6-luna', usage), 0.000119);
+  assert.deepEqual(normalizeCaptionIdeaUsage({
+    prompt_tokens: 10, completion_tokens: -1,
+    prompt_tokens_details: { cached_tokens: 20, cache_write_tokens: 20 },
+  }), { promptTokens: 10, cachedTokens: 10, cacheWriteTokens: 0, completionTokens: 0 });
 });
 
 test('generation moderates input and output and returns normalized usage', async () => {
@@ -275,7 +289,7 @@ test('generation moderates input and output and returns normalized usage', async
           usage: {
             prompt_tokens: 120,
             completion_tokens: 30,
-            prompt_tokens_details: { cached_tokens: 20 },
+            prompt_tokens_details: { cached_tokens: 20, cache_write_tokens: 40 },
           },
         }),
       },
@@ -289,8 +303,24 @@ test('generation moderates input and output and returns normalized usage', async
 
   assert.equal(moderationInputs.length, 2);
   assert.equal(result.ideas.length, 3);
-  assert.deepEqual(result.usage, { promptTokens: 120, cachedTokens: 20, completionTokens: 30 });
+  assert.deepEqual(result.usage, { promptTokens: 120, cachedTokens: 20, cacheWriteTokens: 40, completionTokens: 30 });
+  assert.ok(Math.abs(result.estimatedCostUsd - 0.0000584) < Number.EPSILON);
   assert.equal(result.attempts, 1);
+});
+
+test('a recovered idea request includes both reported completions without extra calls', async () => {
+  let calls = 0;
+  const client = {
+    moderations: { create: async () => safeModeration() },
+    chat: { completions: { create: async () => ({
+      choices: [{ message: { content: ++calls === 1 ? '{}' : JSON.stringify({ ideas: ['봄', '여름', '가을'] }) } }],
+      usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 50 } },
+    }) } },
+  };
+  const result = await generateCaptionIdeas('계절', 'situation', { client, model: 'gpt-5.6-luna' });
+  assert.equal(calls, 2);
+  assert.deepEqual(result.usage, { promptTokens: 200, cachedTokens: 100, cacheWriteTokens: 0, completionTokens: 20 });
+  assert.ok(Math.abs(result.estimatedCostUsd - 0.000046) < Number.EPSILON);
 });
 
 test('severe input moderation blocks generation before the model call', async () => {

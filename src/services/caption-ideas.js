@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { performance } from 'perf_hooks';
+import { estimateCorrectionCostUsd, normalizeTokenUsage } from './correction-pricing.js';
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
@@ -206,26 +207,15 @@ export function normalizeCaptionIdeas(value) {
   return ideas;
 }
 
-export function normalizeCaptionIdeaUsage(usage = {}) {
-  const promptTokens = Number(usage.prompt_tokens || 0);
-  const cachedTokens = Number(usage.prompt_tokens_details?.cached_tokens || 0);
-  const completionTokens = Number(usage.completion_tokens || 0);
-
-  return {
-    promptTokens: Number.isFinite(promptTokens) && promptTokens >= 0 ? promptTokens : 0,
-    cachedTokens: Number.isFinite(cachedTokens) && cachedTokens >= 0 ? cachedTokens : 0,
-    completionTokens: Number.isFinite(completionTokens) && completionTokens >= 0 ? completionTokens : 0,
-  };
+export function normalizeCaptionIdeaUsage(usage) {
+  const { promptTokens, cachedTokens, cacheWriteTokens, completionTokens } = normalizeTokenUsage(usage);
+  return { promptTokens, cachedTokens, cacheWriteTokens, completionTokens };
 }
 
 export function estimateCaptionIdeaCostUsd(model, usage) {
-  if (model !== DEFAULT_MODEL) return null;
-  const uncachedPromptTokens = Math.max(usage.promptTokens - usage.cachedTokens, 0);
-  return (
-    uncachedPromptTokens * 1 / 1_000_000
-    + usage.cachedTokens * 0.1 / 1_000_000
-    + usage.completionTokens * 6 / 1_000_000
-  );
+  // Same Standard text rates as correction. Unknown overrides have no estimate.
+  if (model !== DEFAULT_MODEL && model !== 'gpt-6-luna') return null;
+  return estimateCorrectionCostUsd(model, usage);
 }
 
 export function shouldBlockModeration(result) {
@@ -294,6 +284,10 @@ export async function generateCaptionIdeas(text, mode, options = {}) {
   const moderationInput = context ? [...context.before, text, ...context.after].join('\n') : text;
   await assertModerationSafe(client, moderationInput, 'UNSAFE_INPUT');
 
+  // A rejected first draft can still consume tokens. Count only reported usage,
+  // pricing each completion separately so cache and context tiers stay per request.
+  const usage = normalizeCaptionIdeaUsage();
+  let estimatedCostUsd = null;
   let lastError, lastObservation;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let response;
@@ -301,15 +295,20 @@ export async function generateCaptionIdeas(text, mode, options = {}) {
       response = await client.chat.completions.create(
         buildCaptionIdeaRequest(text, mode, model, context),
       );
+      if (response?.usage) {
+        const current = normalizeCaptionIdeaUsage(response.usage);
+        for (const key of Object.keys(usage)) usage[key] += current[key];
+        const cost = estimateCaptionIdeaCostUsd(model, current);
+        if (cost !== null) estimatedCostUsd = (estimatedCostUsd ?? 0) + cost;
+      }
       const ideas = parseResponseIdeas(response);
       await assertModerationSafe(client, ideas.join('\n'), 'UNSAFE_OUTPUT');
-      const usage = normalizeCaptionIdeaUsage(response.usage);
 
       return {
         ideas,
         ...responseObservation(response, model),
         usage,
-        estimatedCostUsd: estimateCaptionIdeaCostUsd(model, usage),
+        estimatedCostUsd,
         durationMs: Math.max(Math.round(performance.now() - startedAt), 0),
         attempts: attempt + 1,
       };
