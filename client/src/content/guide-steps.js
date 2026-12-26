@@ -12,6 +12,7 @@ export const guideSteps = Object.freeze([
       'mp3, wav, m4a, webm, mp4, mpeg, mpga, ogg, flac 형식을 지원합니다.',
       'MP3·M4A·영상 등은 최대 150MB, WAV 원본은 최대 500MB까지 선택할 수 있습니다. 150MB를 넘는 WAV는 업로드 전에 브라우저에서 자동 최적화합니다.',
       '영상은 화면이 포함된 원본 파일 그대로 음성 인식 업체에 전송될 수 있습니다.',
+      '프리미어 컷 맞춤을 쓰려면 같은 시퀀스 전체를 오디오와 Final Cut Pro XML로 각각 내보내세요. 일반 단일 변환에서 오디오 선택 후 또는 결과 화면에서 XML을 추가할 수 있습니다.',
     ],
   },
   {
@@ -41,6 +42,7 @@ export const guideSteps = Object.freeze([
     summary: '편집을 마친 결과를 필요한 형식으로 내려받습니다.',
     details: [
       'SRT와 ASS는 타임스탬프를 포함하고, TXT는 텍스트만 포함합니다.',
+      '프리미어 컷 맞춤은 기준 영상 트랙과 내보내기 범위를 확인한 뒤 SRT를 받으세요. 발화가 끝난 뒤 다음 자막까지 늘어난 부분만 컷에서 줄입니다. XML을 해제하면 기존 SRT를 받습니다. 새로고침 후에는 XML을 다시 선택하세요.',
       'SRT는 Premiere Pro, CapCut, YouTube 등에 가져올 수 있으며, CapCut에서 자막과 타임코드 호환을 확인했습니다.',
       'ASS는 프리셋, 글자 크기, 화자 색상을 확인한 뒤 다운로드할 수 있습니다.',
     ],

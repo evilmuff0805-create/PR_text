@@ -40,6 +40,7 @@ async function hookFixture({ file = 'client/src/contexts/BatchTranscriptionConte
     '../utils/result-drafts.js': drafts, '../utils/subtitle-review.js': subtitleReview, '../utils/upload-validation.js': uploadValidation, '../utils/wav-optimization.js': { optimizeLargeWavForUpload: async (file) => ({ file }) },
     '../utils/caption-ideas.js': captionIdeas, '../utils/format-segment-time.js': { formatSegmentTime }, ...dependencies };
   deps['../components/MissingTimingReview.jsx'] = { default: () => null };
+  deps['../components/PremiereCuts.jsx'] = { default: () => null };
   const module = { exports: {} };
   const anchors = [];
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, body: { appendChild() {} }, createElement: () => ({ click() { anchors.push(this.download); }, remove() {} }) };

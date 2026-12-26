@@ -10,6 +10,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { formatSegmentTime } from '../utils/format-segment-time.js';
 import MissingTimingReview from '../components/MissingTimingReview.jsx';
+import PremiereCuts, { getPremiereIssue } from '../components/PremiereCuts.jsx';
 import { isScribeTimingMissing, isScribeTimingRepair, scribeTimingReason, confirmPendingExport, orderedTimingRows, scribeDisplayReview, getFixedSpeakerTimingConflict } from '../utils/subtitle-review.js';
 import { cacheSavedResult, isTranscriptionLogId, lastResultKey, readResultDraft, resolveSavedResult, resultSnapshotSignature, writeResultDraft } from '../utils/result-drafts.js';
 import { confirmSubtitleCandidate, confirmSubtitleTiming, editSubtitleText, findRememberedSubtitle, formatSubtitleTimeInput, getBoundFixedCuePlan, getBoundLocalExclusion, getBoundLocalStartEvidence, getSubtitleCorrectionStatus, getSubtitleReviewIssues, getSubtitleTimingCandidate, getSubtitleTimingConfirmation, isLocallyExcluded, normalizeReviewMemory, normalizeSubtitleReview, parseSubtitleTimeInput, rememberSubtitleCandidate, restoreFixedCuePlan, setLocalStartEvidenceStatus, setSubtitleExclusion, subtitleEditSignature, subtitleReviewIssueLabel, validateSubtitleCandidate, validateSubtitleTiming, validateSubtitleTimingBatch } from '../utils/subtitle-review.js';
@@ -460,7 +461,7 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
   );
 });
 
-export default function ResultPage() {
+export default function ResultPage({ initialPremiere = null } = {}) {
   const { state } = useLocation();
   const { user, token } = useAuth();
   const navigate = useNavigate();
@@ -480,10 +481,10 @@ export default function ResultPage() {
   if (needsVerification && legacy?.ownerId !== user.id) return <div className="result-workspace"><p role={legacyError ? 'alert' : 'status'}>{legacyError || '이전 변환 기록의 소유권과 최신 편집본을 확인하고 있습니다…'}</p>{legacyError && <button type="button" className="button button--secondary" onClick={() => navigate('/redownload')}>변환 기록 확인</button>}</div>;
   const resultState = ownedState || (legacy?.ownerId === user?.id ? legacy : null);
   const restoredLogId = !resultState ? resolveSavedResult(sessionStorage, user?.id, null)?.transcriptionLogId : null;
-  return <ResultEditor key={`${user?.id || 'anonymous'}:${resultState?.transcriptionLogId || restoredLogId || 'restore'}`} resultState={resultState} serverVerified={Boolean(!ownedState && legacy?.ownerId === user?.id)} />;
+  return <ResultEditor key={`${user?.id || 'anonymous'}:${resultState?.transcriptionLogId || restoredLogId || 'restore'}`} resultState={resultState} initialPremiere={initialPremiere} serverVerified={Boolean(!ownedState && legacy?.ownerId === user?.id)} />;
 }
 
-export function ResultEditor({ resultOverride = null, resultState = null, serverVerified = false, onRegisterFlush = null, onReturn = null }) {
+export function ResultEditor({ resultOverride = null, resultState = null, initialPremiere = null, serverVerified = false, onRegisterFlush = null, onReturn = null }) {
   const { state: routeState, pathname = '/result', search = '', hash = '' } = useLocation();
   const navigate = useNavigate();
   const { user, token } = useAuth();
@@ -658,6 +659,15 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   const sourceStopTimerRef = useRef(null);
   const playRequestRef = useRef(0);
   const visibleSourceAudio = sourceAudio?.scope === reviewScope ? sourceAudio : null;
+  const [premiereState, setPremiereState] = useState(() => ({ session: reviewSession, selection: initialPremiere }));
+  const premiereEnabled = !resultOverride && !resolved?.itemId && !resolved?.batchId
+    && timingEnabled && speakerIds.length === 0 && holdShortGaps !== false;
+  const premiere = premiereEnabled && premiereState.session === reviewSession ? premiereState.selection : null;
+  // 이전 기록의 duration_seconds는 초 단위로 반올림되었을 수 있다.
+  const audioDuration = Number.isFinite(resolved?.durationSeconds) && resolved.durationSeconds > 0
+    ? resolved.durationSeconds : visibleSourceAudio?.ready ? visibleSourceAudio.duration : null;
+  const premiereIssue = premiere && getPremiereIssue(premiere, audioDuration);
+  const changePremiere = (selection) => setPremiereState({ session: reviewSession, selection });
   const stopRangeTimer = useCallback(() => {
     if (sourceStopTimerRef.current !== null) window.clearInterval(sourceStopTimerRef.current);
     sourceStopTimerRef.current = null;
@@ -1207,6 +1217,8 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   async function doDownload(format, options) {
     // 버튼은 비활성화돼 있지만, 어긋난 상태로는 어떤 경로로도 파일이 나가지 않게 막는다.
     if (lineCountMismatch) return;
+    const cutSrt = format === 'srt' && premiere;
+    if (cutSrt && premiereIssue) return;
     const exportSegments = editedSegmentsRef.current;
     if (!hasIncludedDialogue(exportSegments, exclusionEnabled, format === 'txt')) return;
     setDownloading(true);
@@ -1219,6 +1231,10 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
       }
       if (exportSegments !== editedSegmentsRef.current) return;
       const body = { segments: exportSegments, format, holdShortGaps: holdShortGaps !== false };
+      if (cutSrt) {
+        body.premiereCuts = premiere.track.plan;
+        body.durationSeconds = audioDuration;
+      }
       if (pending) body.acknowledgedMissingCount = pending;
       if (format === 'ass' && options) {
         body.assOptions = options;
@@ -1238,7 +1254,12 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
         const data = await res.json().catch(() => null);
         throw new Error(data?.error || '다운로드 실패');
       }
+      const adjusted = cutSrt ? res.headers.get('X-Premiere-Adjusted') : null;
+      if (cutSrt && (!/^\d+$/.test(adjusted) || !Number.isSafeInteger(Number(adjusted)))) {
+        throw new Error('컷 맞춤 적용 결과를 확인할 수 없습니다. 다시 시도하거나 XML을 해제해 일반 SRT를 받아 주세요.');
+      }
       const blob = await res.blob();
+      if (cutSrt && (!reviewMountedRef.current || reviewSessionRef.current !== reviewSession)) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1247,6 +1268,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      if (cutSrt) setPremiereState((current) => ({ ...current, adjusted: Number(adjusted) }));
     } catch (err) {
       alert(err.message);
     } finally {
@@ -1612,11 +1634,14 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
               <h2 id="export-title">다운로드</h2>
             </div>
 
+            {premiereEnabled && <PremiereCuts key={reviewScope} selection={premiere} onChange={changePremiere}
+              durationSeconds={audioDuration} disabled={downloading} />}
+
             <div className="export-options">
               {DOWNLOAD_FORMATS.map((format) => (
                 <button
                   className={format.id === 'ass' && showAssPanel ? 'export-option is-active' : 'export-option'}
-                  disabled={downloading || lineCountMismatch || (!hasIncludedSubtitles && !(format.id === 'txt' && missingTimingRows.length))}
+                  disabled={downloading || lineCountMismatch || (format.id === 'srt' && Boolean(premiereIssue)) || (!hasIncludedSubtitles && !(format.id === 'txt' && missingTimingRows.length))}
                   key={format.id}
                   onClick={() => handleDownload(format.id)}
                   type="button"
@@ -1624,7 +1649,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
                   <span className="export-option__format">{format.id.toUpperCase()}</span>
                   <span className="export-option__copy">
                     <strong>{format.name}</strong>
-                    <small>{format.detail}</small>
+                    <small>{format.id === 'srt' && premiere ? (premiereIssue ? 'XML 확인 필요' : '프리미어 컷 맞춤 적용') : format.detail}</small>
                   </span>
                   <span className="export-option__action" aria-hidden="true">
                     {format.id === 'ass' ? '설정' : '↓'}
@@ -1632,6 +1657,14 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
                 </button>
               ))}
             </div>
+
+            {premiere && premiereState.adjusted !== undefined && (
+              <p className="result-tool-status" role="status">
+                {premiereState.adjusted > 0
+                  ? `방금 만든 SRT에서 자막 ${premiereState.adjusted}개의 표시 끝을 컷에 맞췄습니다.`
+                  : '컷에 맞춰 줄일 구간이 없어 기존 표시 시간으로 SRT를 만들었습니다.'}
+              </p>
+            )}
 
             <p className="result-tool-note">{exportTimingNote} 글자 크기는 편집 프로그램에 따라 달라질 수 있습니다.</p>
             {!hasIncludedSubtitles && <p className="result-tool-note" role="status">{missingTimingRows.length

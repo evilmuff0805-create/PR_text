@@ -15,7 +15,7 @@ test('landing renders a named release and only the new 30-second video at the to
   const { renderPublicPage } = await vite.ssrLoadModule('/src/entry-server.jsx');
   const html = renderPublicPage('/');
   const title = html.match(/<h1 id="landing-title">(.+?)<\/h1>/)?.[1];
-  assert.equal(title?.replace(/<[^>]+>/g, ''), '프리뷰 자막 머신 v.1.5');
+  assert.equal(title?.replace(/<[^>]+>/g, ''), '프리뷰 자막 머신 v.1.6');
   const hero = html.match(/<section class="landing-hero"[^>]*>([\s\S]*?)<\/section>/)?.[1];
   assert.equal(html.match(/<video\b/g)?.length, 1);
   assert.match(hero, /^<video\b/);

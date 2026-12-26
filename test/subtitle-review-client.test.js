@@ -136,6 +136,7 @@ async function fixture({ segments = [candidateSegment()], store = storage(), own
   runInNewContext(compiledTimingReview, { module: timingModule, exports: timingModule.exports, window: windowMock, document: documentMock,
     require: name => { assert.ok(timingDeps[name], name); return timingDeps[name]; } });
   deps['../components/MissingTimingReview.jsx'] = timingModule.exports;
+  deps['../components/PremiereCuts.jsx'] = { default: () => null };
   const module = { exports: {} };
   runInNewContext(compiled, { module, exports: module.exports, require: (name) => { assert.ok(deps[name], name); return deps[name]; }, sessionStorage: store,
     AbortController, Blob, File, crypto: { randomUUID: () => 'synthetic-request' },

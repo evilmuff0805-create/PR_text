@@ -30,6 +30,15 @@ function fixture(options={}) {
   const service=createTranscriptionOperations({database,retryDelay:0,transcribeAudio:async(...args)=>{providerCalls++;return options.transcribe?options.transcribe(...args):{segments:[{text:'test',start:0,end:1}],language:'ko'}},processSegments:async segments=>({segments}),probe:async()=>120});
   return {service,operation,calls,removed,uploads,diagnosticUpdates,options,buffer,providerCalls:()=>providerCalls,finalizations:()=>finalizations};
 }
+test('ordinary completion returns precise source duration for optional frame-map validation', async () => {
+  const { service, operation, providerCalls } = fixture();
+  operation.duration_seconds = '119.981333';
+  assert.equal((await service.getForUser(id, user)).durationSeconds, undefined);
+  operation.status = 'completed';
+  assert.equal((await service.getForUser(id, user)).durationSeconds, 119.981333);
+  assert.equal(providerCalls(), 0);
+});
+
 function maintenanceFixture({operations=[], owners=[], files={}, listErrors={}, removeError, updateError, existenceError}={}) {
   const rows=operations.map(operation=>({...operation})), selectCalls=[], lists=[], removed=[], updates=[], rpcCalls=[];
   const failureState={listErrors:{...listErrors},removeError,updateError,existenceError};

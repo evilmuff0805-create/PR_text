@@ -41,6 +41,7 @@ async function fixture({ editor = false, result, respond } = {}) {
     '../contexts/AuthContext.jsx': { useAuth: () => auth },
     '../components/AuthModal.jsx': { default: () => null }, '../components/CaptionIdeaHistory.jsx': { default: () => null },
     '../components/MissingTimingReview.jsx': { default: () => null },
+    '../components/PremiereCuts.jsx': { default: () => null },
     '../utils/use-dialog-accessibility.js': { useDialogAccessibility() {} },
     '../utils/caption-ideas.js': captionIdeas, '../utils/result-drafts.js': drafts, '../utils/subtitle-review.js': subtitleReview, '../utils/format-segment-time.js': { formatSegmentTime },
   };

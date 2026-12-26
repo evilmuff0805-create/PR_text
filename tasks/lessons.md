@@ -1,5 +1,8 @@
 # Lessons
 
+- Premiere XML의 클립 시작·종료는 시퀀스의 프레임을 사용한다. 속도 변경 시 소스 연속성은 Premiere 틱을 우선하고 전환이 표시된 -1은 숫자 시간으로 쓰지 않는다.
+- 컷 맞춤은 원본 단어 종료와 최종 표시 종료를 따로 비교한다. 기존 표시 연장만 줄이고 다른 트랙이 가리거나 수동 확정한 구간은 보호한다.
+
 - Persistent server work must not be represented by a route-local timer. Keep request and polling ownership above routes, and show an indeterminate state unless the API exposes real progress.
 - Korean sentence-ending syllables such as `다` and `요` are safe subtitle cut points only at a word boundary; otherwise they can split ordinary words.
 - Place generated-content history beside the workflow that creates and reuses it. Keep account usage pages focused on ledger changes so users do not have to guess where past results live.
