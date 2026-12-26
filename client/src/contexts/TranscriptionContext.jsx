@@ -9,6 +9,7 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './AuthContext.jsx';
 import { validatePreparedUploadFile } from '../utils/upload-validation.js';
+import { bindPremiereUpload } from '../utils/premiere-session.js';
 
 import { pendingOperationStorageKey, readPendingOperation, classifyOperationResponse, canSubmitOperation } from '../utils/transcription-operation.js';
 
@@ -26,6 +27,7 @@ function createIdleState(ownerId = null) {
     activeDiarize: false,
     activeJobId: null,
     activeOperationKey: null,
+    premiere: null,
     result: null,
   };
 }
@@ -75,6 +77,7 @@ function resultFromResponse(data, diarize) {
     // 편집기가 다듬은 자막을 되돌려 저장할 대상. 빠뜨리면 편집본이 서버에 남지 않는다.
     transcriptionLogId: data.transcriptionLogId ?? null,
     diarize,
+    ...(Number.isFinite(data.durationSeconds) && data.durationSeconds > 0 ? { durationSeconds: data.durationSeconds } : {}),
     ...(grammarPolish ? { grammarPolish } : {}),
   };
 }
@@ -89,14 +92,21 @@ export function TranscriptionProvider({ children }) {
   const locationRef = useRef(location.pathname);
   const ownerRef = useRef(user?.id);
   ownerRef.current = user?.id;
+  // 작업 복구 키에는 XML을 저장하지 않는다. 같은 탭에서 직접 시작한 작업에만 연결한다.
+  const pendingPremiere = useRef(null);
   const [recoveryRevision, setRecoveryRevision] = useState(0);
 
   useEffect(() => {
     locationRef.current = location.pathname;
   }, [location.pathname]);
 
-  const completeTranscription = useCallback((result) => {
+  const completeTranscription = useCallback((result, operationKey = null) => {
     if (!ownerRef.current) return;
+    const pending = pendingPremiere.current;
+    const upload = !result.diarize && operationKey && pending?.operationKey === operationKey
+      && pending.ownerId === ownerRef.current ? pending : null;
+    pendingPremiere.current = null;
+    if (!result.durationSeconds && upload?.durationSeconds) result = { ...result, durationSeconds: upload.durationSeconds };
     result = { ...result, ownerId: ownerRef.current };
     setJob((current) => ({
       ...current,
@@ -105,6 +115,7 @@ export function TranscriptionProvider({ children }) {
       error: '',
       activeJobId: null,
       activeOperationKey: null,
+      premiere: result.transcriptionLogId ? upload?.selection || null : null,
       result,
     }));
     setNotice({
@@ -120,6 +131,7 @@ export function TranscriptionProvider({ children }) {
   }, [navigate]);
 
   const failTranscription = useCallback((message) => {
+    pendingPremiere.current = null;
     setJob((current) => ({
       ...current,
       status: 'error',
@@ -138,6 +150,7 @@ export function TranscriptionProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    if (!token || pendingPremiere.current?.ownerId !== user?.id) pendingPremiere.current = null;
     if (!user?.id || !token) {
       setJob(createIdleState());
       setNotice(null);
@@ -249,7 +262,7 @@ export function TranscriptionProvider({ children }) {
           localStorage.setItem(pendingOperationStorageKey('completed:' + owner), JSON.stringify({ operationKey: key }));
           localStorage.removeItem(pendingOperationStorageKey(owner));
           setJob((current) => ({ ...current, activeOperationKey: null }));
-          completeTranscription(resultFromResponse(data, false)); return;
+          completeTranscription(resultFromResponse(data, false), key); return;
         }
         if (kind === 'terminal') {
           localStorage.removeItem(pendingOperationStorageKey(owner));
@@ -289,6 +302,7 @@ export function TranscriptionProvider({ children }) {
     if (readPendingOperation(localStorage, user.id)) return;
     localStorage.removeItem(pendingOperationStorageKey(user.id));
     localStorage.removeItem(pendingOperationStorageKey('completed:' + user.id));
+    pendingPremiere.current = null;
     setJob(createIdleState(user.id)); setNotice(null);
   }, [user?.id, job.status]);
 
@@ -306,9 +320,10 @@ export function TranscriptionProvider({ children }) {
     finally { setIsCancelling(false); }
   }, [user?.id, token, job.activeOperationKey, isCancelling, retryOperationStatus]);
 
-  const startTranscription = useCallback(async ({ file, language, diarize, polishMode = 'preserve' }) => {
+  const startTranscription = useCallback(async ({ file, language, diarize, polishMode = 'preserve', premiere = null, durationSeconds = null }) => {
     if (!user?.id || BUSY_STATUSES.has(job.status)) return;
-    if (!canSubmitOperation(readPendingOperation(localStorage, user.id), diarize)) {
+    const pendingBeforeSubmit = readPendingOperation(localStorage, user.id);
+    if (!canSubmitOperation(pendingBeforeSubmit, diarize)) {
       setJob((current) => ({ ...current, status: 'recovery', error: '기존 일반 변환을 완료하거나 취소한 뒤 다화자 변환을 시작해주세요.' }));
       return;
     }
@@ -328,7 +343,6 @@ export function TranscriptionProvider({ children }) {
     });
 
     let operationKey;
-    const pendingBeforeSubmit = readPendingOperation(localStorage, user.id);
     const requestedPolishMode = pendingBeforeSubmit?.operationKey ? (pendingBeforeSubmit.polishMode || 'preserve') : polishMode;
     if (!['preserve', 'grammar'].includes(requestedPolishMode)) {
       failTranscription('문법 다듬기 옵션을 다시 선택해 주세요.');
@@ -336,9 +350,13 @@ export function TranscriptionProvider({ children }) {
     }
     const owner = user.id;
     try {
+      if (diarize) pendingPremiere.current = null;
       if (!diarize) {
         localStorage.removeItem(pendingOperationStorageKey('completed:' + owner));
-        operationKey = readPendingOperation(localStorage, owner)?.operationKey || crypto.randomUUID();
+        operationKey = pendingBeforeSubmit?.operationKey || crypto.randomUUID();
+        pendingPremiere.current = bindPremiereUpload(pendingPremiere.current, {
+          ownerId: owner, operationKey, retry: Boolean(pendingBeforeSubmit?.operationKey), file, premiere, durationSeconds,
+        });
         localStorage.setItem(pendingOperationStorageKey(owner), JSON.stringify({ operationKey, polishMode: requestedPolishMode }));
       }
       const formData = new FormData();
@@ -370,12 +388,13 @@ export function TranscriptionProvider({ children }) {
       if (ownerRef.current !== owner) return;
       if (status === 409 && data.legacyFallback && !diarize) {
         localStorage.removeItem(pendingOperationStorageKey(owner));
+        const legacyKey = operationKey;
         operationKey = null;
         const legacy = await uploadTranscription({ formData, token: currentToken, onProgress: () => {}, onUploadComplete: () => {} });
         if (ownerRef.current !== owner) return;
         if (!legacy.ok) throw new Error(legacy.data.error || '변환 요청을 확인하지 못했습니다.');
         if (legacy.data.creditsRemaining !== undefined) updateCredits(legacy.data.creditsRemaining);
-        completeTranscription(resultFromResponse(legacy.data, false)); return;
+        completeTranscription(resultFromResponse(legacy.data, false), legacyKey); return;
       }
       if (status === 202 && data.operationId && !diarize) {
         setJob((current) => ({ ...current, activeOperationKey: operationKey, status: 'queued', progress: '접수된 변환을 확인 중입니다...' }));
@@ -406,7 +425,7 @@ export function TranscriptionProvider({ children }) {
         return;
       }
 
-      completeTranscription(resultFromResponse(data, data.diarize === true));
+      completeTranscription(resultFromResponse(data, data.diarize === true), operationKey);
     } catch (error) {
       if (ownerRef.current !== owner) return;
       if (operationKey) {
@@ -460,6 +479,10 @@ export function TranscriptionProvider({ children }) {
     navigate('/result', { state: result });
   }, [job.result, navigate, notice?.result]);
 
+  const releasePremiere = useCallback((result) => {
+    setJob((current) => current.result === result && current.premiere ? { ...current, premiere: null } : current);
+  }, []);
+
   useEffect(() => {
     const shouldWarn = job.status === 'uploading'
       || (job.status === 'processing' && !job.activeJobId && !job.activeOperationKey);
@@ -487,6 +510,7 @@ export function TranscriptionProvider({ children }) {
       startNewOperation,
       clearError,
       openResult,
+      releasePremiere,
     }}>
       {children}
 

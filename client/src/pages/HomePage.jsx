@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { useTranscription } from '../contexts/TranscriptionContext.jsx';
 import AuthModal from '../components/AuthModal.jsx';
 import BatchTranscriptionPanel from '../components/BatchTranscriptionPanel.jsx';
+import PremiereCuts, { getPremiereIssue } from '../components/PremiereCuts.jsx';
 import { useBatchTranscription } from '../contexts/BatchTranscriptionContext.jsx';
 import { readPendingOperation } from '../utils/transcription-operation.js';
 import {
@@ -78,6 +79,7 @@ export default function HomePage() {
   const [diarize, setDiarize] = useState(false);
   const [estimatedCredits, setEstimatedCredits] = useState(null);
   const [durationSeconds, setDurationSeconds] = useState(null);
+  const [premiere, setPremiere] = useState(null);
   const [isReadingDuration, setIsReadingDuration] = useState(false);
   const [isPreparingFile, setIsPreparingFile] = useState(false);
   const [preparationProgress, setPreparationProgress] = useState(0);
@@ -91,6 +93,9 @@ export default function HomePage() {
   const batchState = useBatchTranscription();
   const requestedMode = new URLSearchParams(location.search).get('mode');
   const mode = requestedMode === 'batch' || (!requestedMode && Boolean(batchState?.batch)) ? 'batch' : 'single';
+  useEffect(() => {
+    setPremiere(null);
+  }, [user?.id, mode, diarize, isBusy]);
   useEffect(() => {
     if (!user?.id) return;
     const pending = readPendingOperation(localStorage, user.id);
@@ -110,6 +115,7 @@ export default function HomePage() {
   }, []);
 
   async function selectFile(selected) {
+    setPremiere(null);
     optimizationAbortRef.current?.abort();
     optimizationAbortRef.current = null;
 
@@ -213,6 +219,7 @@ export default function HomePage() {
 
   function handleRemoveFile(e) {
     e.stopPropagation();
+    setPremiere(null);
     optimizationAbortRef.current?.abort();
     optimizationAbortRef.current = null;
     fileSelectionRef.current += 1;
@@ -230,7 +237,7 @@ export default function HomePage() {
   }
 
   async function handleSubmit() {
-    if (!file) return;
+    if (submitDisabled) return;
 
     const validationError = validatePreparedUploadFile(file);
     if (validationError) {
@@ -250,7 +257,7 @@ export default function HomePage() {
 
     setFormError('');
     clearError();
-    await startTranscription({ file, language, diarize, polishMode });
+    await startTranscription({ file, language, diarize, polishMode, premiere: attachXml ? premiere : null, durationSeconds });
   }
 
   async function handleCancelDiarizationJob() {
@@ -262,6 +269,9 @@ export default function HomePage() {
   const isProcessing = status === 'queued' || status === 'processing';
   const displayError = formError || transcriptionError;
   const displayFile = sourceFile || file;
+  const attachXml = Boolean(user?.id && file && !diarize && !activeOperationKey && !isBusy);
+  const premiereIssue = attachXml && premiere && getPremiereIssue(premiere, durationSeconds, true);
+  const submitDisabled = !file || isBusy || isPreparingFile || Boolean(premiereIssue) || Boolean(attachXml && premiere && isReadingDuration);
 
   if (mode === 'batch') return <div className="upload-workspace">{modeButtons}<BatchTranscriptionPanel onLogin={() => setShowAuthModal(true)} /><AuthModal isOpen={showAuthModal} onClose={() => setShowAuthModal(false)} /></div>;
 
@@ -425,16 +435,18 @@ export default function HomePage() {
           )}
         </div>
       </label>
+      {attachXml && <PremiereCuts key={`${user.id}:${fileSelectionRef.current}`} beforeUpload
+        selection={premiere} onChange={setPremiere} durationSeconds={durationSeconds} />}
       </section>
 
       {/* 변환 버튼 */}
       <button
         className="gradient-btn conversion-submit"
         onClick={handleSubmit}
-        disabled={!file || isBusy || isPreparingFile}
+        disabled={submitDisabled}
         style={{
-          opacity: !file || isBusy || isPreparingFile ? 0.5 : 1,
-          cursor: !file || isBusy || isPreparingFile ? 'not-allowed' : 'pointer',
+          opacity: submitDisabled ? 0.5 : 1,
+          cursor: submitDisabled ? 'not-allowed' : 'pointer',
         }}
       >
         {isPreparingFile

@@ -166,7 +166,7 @@ export default function IntroPage() {
         <LandingHeroVideo />
         <div className="landing-hero__copy">
           <div>
-            <h1 id="landing-title">프리뷰 자막 머신 <span>v.1.5</span></h1>
+            <h1 id="landing-title">프리뷰 자막 머신 <span>v.1.6</span></h1>
             <p className="landing-hero__description">음성·영상에서 자동 자막을 만들고 SRT, TXT, ASS로 저장하세요.</p>
           </div>
           <div className="landing-hero__actions">

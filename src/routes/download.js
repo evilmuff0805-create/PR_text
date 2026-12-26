@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { generateSRT, generateTXT, generateASS } from '../services/subtitle.js';
+import { validatePremiereCuts } from '../services/premiere-cuts.js';
+import { generatePremiereSRT, generateSRT, generateTXT, generateASS } from '../services/subtitle.js';
 import { isLocallyExcluded } from '../services/subtitle-review.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateSubtitleSegments } from '../services/subtitle-payload.js';
@@ -42,7 +43,7 @@ function validateAssOptions(assOptions) {
   return null;
 }
 
-export function validateDownloadPayload({ segments, format, assOptions, speakerColors, holdShortGaps }) {
+export function validateDownloadPayload({ segments, format, assOptions, speakerColors, holdShortGaps, premiereCuts, durationSeconds }) {
   const segmentError = validateSubtitleSegments(segments, { allowEmpty: format === 'srt' });
   if (segmentError) return segmentError;
 
@@ -53,13 +54,21 @@ export function validateDownloadPayload({ segments, format, assOptions, speakerC
     return '자막 간격 설정은 참 또는 거짓이어야 합니다.';
   }
 
+  if (premiereCuts !== undefined) {
+    if (format !== 'srt' || holdShortGaps !== true || speakerColors != null || segments.some(s => s.speaker !== undefined)) {
+      return '프리미어 컷 맞춤은 일반 단일 SRT에서만 사용할 수 있습니다.';
+    }
+    const error = validatePremiereCuts(premiereCuts, durationSeconds);
+    if (error) return error;
+    if (segments.some(s => s.end > durationSeconds + .25)) return '자막 구간이 오디오 길이를 넘습니다. 같은 편집본인지 확인해 주세요.';
+  }
   const speakerColorError = validateSpeakerColors(speakerColors);
   if (speakerColorError) return speakerColorError;
 
   return validateAssOptions(assOptions);
 }
 
-export function prepareDownloadPayload({ segments, format, assOptions, speakerColors, holdShortGaps }) {
+export function prepareDownloadPayload({ segments, format, assOptions, speakerColors, holdShortGaps, premiereCuts, durationSeconds }) {
   const normalized = normalizeStoredSpeakerMetadata(segments, speakerColors);
   if (normalized.error) return { error: normalized.error };
 
@@ -69,6 +78,7 @@ export function prepareDownloadPayload({ segments, format, assOptions, speakerCo
     assOptions,
     speakerColors: normalized.speakerColors,
     holdShortGaps,
+    ...(premiereCuts !== undefined ? { premiereCuts, durationSeconds } : {}),
   };
   return {
     ...payload,
@@ -92,7 +102,13 @@ router.post('/', authMiddleware, (req, res) => {
 
     let content;
     if (format === 'srt') {
-      content = generateSRT(segments, colors, { holdShortGaps });
+      if (prepared.premiereCuts) {
+        const result = generatePremiereSRT(segments, prepared.premiereCuts);
+        content = result.content;
+        res.setHeader('X-Premiere-Adjusted', String(result.adjusted));
+      } else {
+        content = generateSRT(segments, colors, { holdShortGaps });
+      }
       if (!content && !segments.some(isLocallyExcluded)) return res.status(422).json({ error: '인식된 대사가 없어 SRT를 만들 수 없습니다. 원본을 확인해 주세요.' });
     } else if (format === 'txt') {
       content = generateTXT(segments);

@@ -175,6 +175,7 @@ async function fixture({ segments = withNeighbours(), store = storage(), owner =
   runInNewContext(compiledTimingReview, { module: timingModule, exports: timingModule.exports, window: {}, document: { body: { style: {} } },
     require: name => { assert.ok(timingDeps[name], name); return timingDeps[name]; } });
   deps['../components/MissingTimingReview.jsx'] = timingModule.exports;
+  deps['../components/PremiereCuts.jsx'] = { default: () => null };
   const module = { exports: {} };
   runInNewContext(compiled, { module, exports: module.exports, require: (name) => { assert.ok(deps[name], name); return deps[name]; }, sessionStorage: store,
     AbortController, Blob, File, crypto: { randomUUID: () => 'synthetic-request' },

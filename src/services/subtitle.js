@@ -4,6 +4,7 @@ import { annotateSubtitleReviews, mergeSubtitleReviews, overlapTrimReview, retai
 import { getBoundFixedCuePlan } from './fixed-cue-plan.js';
 import { getBoundLocalStartEvidence } from './local-start-evidence.js';
 import { isScribeTimingMissing } from './pending-timing.js';
+import { trimPremiereHolds } from './premiere-cuts.js';
 import { applyScribeDisplay } from './scribe-display.js';
 
 // Transient ownership survives splitting/merging, but is never serialized into
@@ -414,7 +415,18 @@ function formatASS(seconds, isStart = false, minimumStart = null) {
 }
 
 export function generateSRT(segments, speakerColors = null, options = {}) {
-  const split = buildSubtitleCues(segments ?? [], options);
+  return renderSRT(buildSubtitleCues(segments ?? [], options), speakerColors);
+}
+
+// For validated, single-file SRT exports only. Keep the default, ZIP, and
+// history paths independent of a user's temporary Premiere selection.
+export function generatePremiereSRT(segments, plan) {
+  const original = buildSubtitleCues(segments, { includeSourceIndices: true });
+  const { cues, adjusted } = trimPremiereHolds(original, segments, SUBTITLE_SOURCE_INDICES, plan, subtitleStartTick);
+  return { content: renderSRT(cues, null), adjusted };
+}
+
+function renderSRT(split, speakerColors) {
   if (split.length === 0) return '';
   const dialogue = split.map((seg, i) => {
     let line = seg.text;

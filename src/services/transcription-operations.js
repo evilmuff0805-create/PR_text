@@ -198,6 +198,7 @@ export function createTranscriptionOperations({
       ...(operation.status === 'completed' ? { text: operation.result_text, segments: operation.result_segments,
         ...(operation.polish_mode === 'grammar' && operation.timings?.polishSummary?.summary?.selection?.mode === 'scribe_distributed'
           ? { grammarPolish: operation.timings.polishSummary } : {}),
+        ...(Number(operation.duration_seconds) > 0 ? { durationSeconds: Number(operation.duration_seconds) } : {}),
         language: operation.result_language, transcriptionLogId: operation.transcription_log_id } : {}),
     };
   }

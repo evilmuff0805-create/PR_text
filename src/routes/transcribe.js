@@ -354,6 +354,7 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
     res.json({
       text: processedText,
       segments: processedSegments,
+      durationSeconds,
       language: resultLanguage,
       // 편집기가 다듬은 자막을 되돌려 저장할 대상.
       transcriptionLogId: logRow?.id ?? null,
