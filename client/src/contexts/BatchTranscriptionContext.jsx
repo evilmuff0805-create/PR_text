@@ -81,12 +81,23 @@ export function BatchTranscriptionProvider({ children }) {
     api('/api/transcribe/batches', { signal: controller.signal }).then(async (data) => {
       if (controller.signal.aborted || ownerRef.current !== owner) return;
       const list = data.batches || []; setBatches(list); setAdmissionsEnabled(data.admissionsEnabled === true);
-      const restored = pending?.id || list.find((item) => item.batchKey === pending?.batchKey)?.id
-        || list.find((item) => !BATCH_TERMINAL_STATUSES.has(item.status))?.id;
+      // A stored key can also be a retry receipt for a finished batch.
+      // Keep history and explicit links available without reopening old rows.
+      const saved = pending && list.find(item => item.batchKey === pending.batchKey || (pending.id && item.id === pending.id));
+      // A lost creation response may leave only a key. Record the known id
+      // so a new upload can never re-submit a finished batch's files.
+      if (saved && !pending.id && BATCH_TERMINAL_STATUSES.has(saved.status)
+        && readPendingBatch(localStorage, owner)?.batchKey === pending.batchKey) {
+        writePendingBatch(localStorage, owner, { ...pending, id: saved.id });
+      }
+      const restored = saved && !BATCH_TERMINAL_STATUSES.has(saved.status) ? saved.id
+        : list.find(item => !BATCH_TERMINAL_STATUSES.has(item.status))?.id || (!saved && pending?.id);
       if (restored) {
         const detail = await api(`/api/transcribe/batches/${restored}`, { signal: controller.signal });
-        if (!controller.signal.aborted) applyBatch(detail.batch, owner);
-      } else if (pending) {
+        if (controller.signal.aborted || ownerRef.current !== owner) return;
+        if (!BATCH_TERMINAL_STATUSES.has(detail.batch?.status)) applyBatch(detail.batch, owner);
+        else setBatches(current => current.map(item => item.id === restored ? detail.batch : item));
+      } else if (pending && !saved) {
         setRows(pending.files); setLanguage(pending.language || ''); setPolishMode(pending.polishMode || 'preserve'); setCreationPending(true);
         setNotice('접수 상태를 다시 확인해 주세요. 업로드하지 못한 파일만 다시 선택하면 됩니다.');
       }

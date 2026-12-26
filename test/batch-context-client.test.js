@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { transformWithEsbuild } from 'vite';
+import * as operations from '../client/src/utils/transcription-operation.js';
 import * as batchUtils from '../client/src/utils/batch-transcription.js';
 import * as drafts from '../client/src/utils/result-drafts.js';
 import * as subtitleReview from '../client/src/utils/subtitle-review.js';
@@ -47,7 +48,7 @@ async function hookFixture({ file = 'client/src/contexts/BatchTranscriptionConte
   const addTimer = (callback) => { const timer = ++timerId; timers.set(timer, callback); return timer; };
   runInNewContext(await sourceCode(file), { module, exports: module.exports, require: (name) => { assert.ok(name in deps, name); return deps[name]; },
     localStorage, sessionStorage, FormData, Blob, File, AbortController, URLSearchParams, URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
-    crypto: { randomUUID: () => id(counter++) }, document, window: { setInterval: addTimer, clearInterval: (timer) => timers.delete(timer), requestAnimationFrame: addTimer, cancelAnimationFrame: (timer) => timers.delete(timer) },
+    crypto: { randomUUID: () => id(counter++) }, document, window: { addEventListener() {}, removeEventListener() {}, setTimeout: addTimer, clearTimeout: timer => timers.delete(timer), setInterval: addTimer, clearInterval: (timer) => timers.delete(timer), requestAnimationFrame: addTimer, cancelAnimationFrame: (timer) => timers.delete(timer) },
     setTimeout: addTimer, clearTimeout: (timer) => timers.delete(timer), fetch: fetchImpl });
   const expand = (node) => Array.isArray(node) ? node.map(expand) : node && typeof node === 'object' ? typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, props: { ...node.props, children: expand(node.props.children) } } : node;
   const render = () => { cursor = 0; dirty = false; tree = expand(module.exports[exportName](props)); };
@@ -78,6 +79,92 @@ function batchServer({ admitted = true, initial = null, respond } = {}) {
   };
   return { fetchImpl, requests, get current() { return current; }, fail() { current.status = 'failed'; current.items.forEach((item) => { if (item.status !== 'completed') item.status = 'failed'; }); recalculate(); }, complete() { current.status = 'completed'; current.items.forEach((item) => { item.status = 'completed'; item.transcriptionLogId = null; }); recalculate(); } };
 }
+
+test('sign-in ignores an old completed key, recovers unseen work once and keeps editor history', async () => {
+  const local = storage(), session = storage(), requests = [], visits = [];
+  const navigate = path => visits.push(path);
+  const done = operations.pendingOperationStorageKey('completed:' + ownerId);
+  const pending = operations.pendingOperationStorageKey(ownerId);
+  const other = operations.pendingOperationStorageKey('completed:' + id(9));
+  const cached = drafts.lastResultKey(ownerId);
+  session.setItem(cached, 'saved');
+  for (const key of [done, other]) local.setItem(key, JSON.stringify({ operationKey: id(7) }));
+  const page = await hookFixture({
+    file: 'client/src/contexts/TranscriptionContext.jsx', exportName: 'TranscriptionProvider',
+    localStorage: local, sessionStorage: session, dependencies: {
+      '../utils/transcription-operation.js': operations, '../utils/premiere-session.js': {},
+      'react-router-dom': { useNavigate: () => navigate, useLocation: () => ({ pathname: '/transcribe' }) },
+    },
+    fetchImpl: async url => {
+      requests.push(url);
+      return Response.json({ status: 'completed', transcriptionLogId: 9, segments: [] });
+    },
+  });
+  assert.equal(page.state.status, 'idle');
+  assert.equal(local.getItem(done), null);
+  assert.ok(local.getItem(other));
+  assert.deepEqual(requests, []);
+  const login = { user: { id: ownerId }, token: 'session', updateCredits() {} };
+  await page.setAuth({});
+  local.setItem(pending, JSON.stringify({ operationKey: id(8) }));
+  await page.setAuth(login);
+  assert.equal(page.state.status, 'completed');
+  assert.equal(local.getItem(pending), null);
+  assert.equal(local.getItem(done), null);
+  await page.setAuth({});
+  await page.setAuth(login);
+  assert.equal(page.state.status, 'idle');
+  assert.deepEqual(requests, ['/api/transcribe/v2/by-key/' + id(8)]);
+  assert.deepEqual(visits, ['/result']);
+  assert.equal(session.getItem(cached), 'saved');
+});
+
+test('old terminal batches remain in history without reopening at login, explicit selection still works', async () => {
+  for (const status of batchUtils.BATCH_TERMINAL_STATUSES) {
+    const files = [{ clientId: id(5), filename: 'voice.wav', label: 'track' }];
+    const initial = { id: batchId, batchKey: id(6), status, items: files };
+    const server = batchServer({ initial });
+    const local = storage();
+    batchUtils.writePendingBatch(local, ownerId, { id: batchId, batchKey: initial.batchKey, files });
+    const page = await hookFixture({ fetchImpl: server.fetchImpl, localStorage: local });
+    assert.equal(page.state.batch, null);
+    assert.equal(page.state.rows.length, 0);
+    assert.equal(page.state.batches[0].id, batchId);
+    assert.equal(server.requests.length, 1);
+    await page.state.loadBatch(batchId); await page.settle();
+    assert.equal(page.state.batch.id, batchId);
+    await page.setAuth({});
+    await page.setAuth({ user: { id: ownerId }, getToken: () => 'session' });
+    assert.equal(page.state.batch, null);
+    assert.equal(page.state.batches[0].id, batchId);
+  }
+});
+
+test('a completed key without an id cannot replace a new selection and an unfinished batch takes priority', async () => {
+  for (const hasActive of [true, false]) {
+    const local = storage();
+    const files = [{ clientId: id(5), filename: 'old.wav', label: 'old' }];
+    const previous = { id: id(8), batchKey: id(6), status: 'completed', items: files };
+    const initial = hasActive ? { id: batchId, batchKey: id(7), status: 'running', items: files } : null;
+    batchUtils.writePendingBatch(local, ownerId, { batchKey: previous.batchKey, files });
+    const server = batchServer({ initial, respond: ({ url, method }) => {
+      if (url === '/api/transcribe/batches' && method === 'GET') {
+        return Response.json({ batches: initial ? [previous, initial] : [previous], admissionsEnabled: true });
+      }
+    } });
+    const page = await hookFixture({ fetchImpl: server.fetchImpl, localStorage: local });
+    if (hasActive) {
+      assert.equal(page.state.batch.id, batchId);
+      assert.equal(page.state.batch.status, 'running');
+    } else {
+      assert.equal(page.state.creationPending, false);
+      page.state.addFiles([new File(['synthetic'], 'new.wav')]); await page.settle();
+      await page.state.stageFiles(); await page.settle();
+      assert.notEqual(server.current.batchKey, previous.batchKey);
+      assert.equal(server.current.items[0].filename, 'new.wav');
+    }
+  }
+});
 
 test('batch admission preserves the single flow on a missing API and prevents new uploads when disabled', async () => {
   for (const response of [() => Response.json({ error: 'old server' }, { status: 404 }), undefined]) {
