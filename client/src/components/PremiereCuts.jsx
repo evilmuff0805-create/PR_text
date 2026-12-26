@@ -22,7 +22,7 @@ export function getPremiereIssue(selection, durationSeconds, beforeUpload = fals
   return selection.confirmed ? '' : CONFIRM_RANGE;
 }
 
-export default function PremiereCuts({ selection, onChange, durationSeconds, disabled, beforeUpload = false }) {
+export default function PremiereCuts({ selection, onChange, durationSeconds, disabled, beforeUpload = false, hasAudio = false, loginRequired = false }) {
   const fileInput = useRef(null);
   const request = useRef(0);
   useEffect(() => () => { request.current += 1; }, []);
@@ -30,7 +30,7 @@ export default function PremiereCuts({ selection, onChange, durationSeconds, dis
   async function selectXml(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
+    if (!file || disabled) return;
     const ticket = ++request.current;
     onChange({ reading: true });
     try {
@@ -44,15 +44,17 @@ export default function PremiereCuts({ selection, onChange, durationSeconds, dis
   }
 
   const { sequence, track } = selection || {};
+  const title = beforeUpload ? '프리미어 XML 추가' : '프리미어 컷 맞춤';
   const issue = getPremiereIssue(selection, durationSeconds, beforeUpload);
   const warning = issue && !selection.reading && issue !== CONFIRM_RANGE;
   return (
-    <section className="premiere-cuts" aria-label="프리미어 컷 맞춤">
+    <section className="premiere-cuts" aria-label={title}>
       <div className="premiere-cuts__heading">
-        <strong>프리미어 컷 맞춤</strong>
+        <strong>{title}</strong>
         <span>SRT 전용 · 선택</span>
       </div>
-      {!selection && <p>같은 시퀀스에서 내보낸 Final Cut Pro XML을 선택하세요. XML은 이 창에서만 읽습니다.</p>}
+      {beforeUpload && <p>XML을 추가하면 영상 편집점(컷)을 분석해 SRT 자막의 종료 시점을 컷에 더 정확히 맞출 수 있습니다.</p>}
+      {!selection && <p>프리미어 프로에서 같은 시퀀스를 선택한 뒤 파일 → 내보내기 → Final Cut Pro XML로 저장하세요.</p>}
       <input ref={fileInput} type="file" accept=".xml" aria-label="프리미어 XML 파일" hidden disabled={disabled} onChange={selectXml} />
       <div className="premiere-cuts__actions">
         <button type="button" className="button button--secondary" disabled={disabled} onClick={() => fileInput.current.click()}>
@@ -62,6 +64,8 @@ export default function PremiereCuts({ selection, onChange, durationSeconds, dis
           request.current += 1;
           onChange(null);
         }}>XML 해제</button>}
+        {beforeUpload && !hasAudio && <span>먼저 MP3 또는 영상 파일을 선택하세요.</span>}
+        {beforeUpload && hasAudio && loginRequired && <span>로그인 후 XML을 추가할 수 있습니다.</span>}
       </div>
       {sequence && <>
         <div className="premiere-cuts__summary">

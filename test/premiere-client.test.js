@@ -27,18 +27,41 @@ async function picker() {
     './premiere-cuts.css': {},
   };
   runInNewContext(code, { module, exports: module.exports, require: (name) => deps[name] });
-  const render = () => {
+  const render = (props = {}) => {
     cursor = 0;
-    const tree = module.exports.default({ selection, durationSeconds: 10, onChange: value => { selection = value; } });
+    const tree = module.exports.default({ selection, durationSeconds: 10, onChange: value => { selection = value; }, ...props });
     return tree.props.children;
   };
   return {
+    render,
     issue: module.exports.getPremiereIssue,
     get selection() { return selection; },
     read: result => render().find(item => item?.type === 'input').props.onChange({ target: { files: [{ name: 'mock.xml', result }] } }),
     clear: () => render().find(item => item?.props?.className === 'premiere-cuts__actions').props.children[1].props.onClick(),
   };
 }
+
+test('single upload explains XML before file selection and enables the same picker once audio is selected', async () => {
+  const page = await readFile(new URL('../client/src/pages/HomePage.jsx', import.meta.url), 'utf8');
+  const dropzone = page.indexOf('className="card upload-dropzone"');
+  const pickerIndex = page.indexOf('!diarize && <PremiereCuts');
+  assert.ok(dropzone > page.indexOf("if (mode === 'batch') return") && pickerIndex > dropzone);
+  assert.ok(pickerIndex < page.indexOf('className="conversion-options"'));
+  assert.match(page, /disabled=\{!attachXml\} hasAudio=\{Boolean\(displayFile\)\}/);
+  const panel = await picker();
+  const words = node => Array.isArray(node) ? node.map(words).join('') : typeof node === 'string' ? node : node?.props ? words(node.props.children) : '';
+  assert.match(words(panel.render({ beforeUpload: true, hasAudio: true, disabled: true, loginRequired: true })), /로그인 후 XML/);
+  for (const hasAudio of [false, true]) {
+    const children = panel.render({ beforeUpload: true, hasAudio, disabled: !hasAudio });
+    const copy = words(children);
+    assert.match(copy, /프리미어 XML 추가/);
+    assert.match(copy, /영상 편집점.*자막의 종료 시점/);
+    assert.match(copy, /파일 → 내보내기 → Final Cut Pro XML/);
+    assert.equal(copy.includes('먼저 MP3'), !hasAudio);
+    const actions = children.find(item => item?.props?.className === 'premiere-cuts__actions');
+    assert.equal(actions.props.children[0].props.disabled, !hasAudio);
+  }
+});
 
 test('Premiere export checks inclusive quarter-second tolerance, explicit scope, usable cuts and measured audio', async () => {
   const { issue } = await picker();
