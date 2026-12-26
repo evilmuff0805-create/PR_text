@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { supportFaqs } from '../content/support-faqs.js';
 
@@ -34,82 +34,62 @@ const workflow = [
   ['03', '편집·다운로드', '결과를 직접 손본 뒤 원하는 자막 형식으로 내려받습니다.'],
 ];
 
+const landingVideo = '/videos/pr-text-landing-v15.mp4';
+
 function LandingHeroVideo() {
   const videoRef = useRef(null);
-  const [canPlayVideo, setCanPlayVideo] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(false);
-
-  useEffect(() => {
-    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const desktopViewport = window.matchMedia?.('(min-width: 769px)');
-    const connection = navigator.connection;
-    const updatePlaybackPreference = () => {
-      setCanPlayVideo(
-        !reducedMotion?.matches
-        && desktopViewport?.matches !== false
-        && !connection?.saveData,
-      );
-    };
-
-    updatePlaybackPreference();
-    reducedMotion?.addEventListener?.('change', updatePlaybackPreference);
-    desktopViewport?.addEventListener?.('change', updatePlaybackPreference);
-    connection?.addEventListener?.('change', updatePlaybackPreference);
-
-    return () => {
-      reducedMotion?.removeEventListener?.('change', updatePlaybackPreference);
-      desktopViewport?.removeEventListener?.('change', updatePlaybackPreference);
-      connection?.removeEventListener?.('change', updatePlaybackPreference);
-    };
-  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !canPlayVideo) return undefined;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!video || reducedMotion?.matches || navigator.connection?.saveData) return;
 
-    const playVideo = () => {
-      try {
-        video.play()?.catch?.(() => {});
-      } catch {
-        setVideoFailed(true);
+    // Keep native controls usable even when the browser denies autoplay.
+    let resume = true;
+    function updatePlayback(visible) {
+      if (!visible) {
+        if (!video.paused) {
+          resume = true;
+          video.pause();
+        }
+      } else if (resume) {
+        resume = false;
+        video.play()?.catch(() => {});
       }
-    };
-
-    if (typeof IntersectionObserver === 'undefined') {
-      playVideo();
-      return undefined;
     }
 
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        playVideo();
-      } else {
-        video.pause();
-      }
-    }, { threshold: 0.1 });
-
+    if (typeof IntersectionObserver === 'undefined') {
+      updatePlayback(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => updatePlayback(entry.isIntersecting));
     observer.observe(video);
-    return () => observer.disconnect();
-  }, [canPlayVideo]);
-
-  if (!canPlayVideo || videoFailed) return null;
+    const stopAutoplay = () => {
+      observer.disconnect();
+      video.pause();
+    };
+    reducedMotion?.addEventListener?.('change', stopAutoplay);
+    return () => {
+      observer.disconnect();
+      reducedMotion?.removeEventListener?.('change', stopAutoplay);
+    };
+  }, []);
 
   return (
     <video
       ref={videoRef}
-      className="landing-hero__media landing-hero__media--video"
-      poster="/images/hero-landing-20261018-desktop.webp"
-      autoPlay
+      className="landing-hero__video"
+      width="1920"
+      height="1080"
       muted
       loop
       playsInline
+      controls
       preload="metadata"
-      aria-hidden="true"
-      tabIndex={-1}
-      disablePictureInPicture
-      onError={() => setVideoFailed(true)}
+      aria-label="프리뷰 자막 머신 30초 소개 영상"
     >
-      <source src="/videos/landing-20261018-4k.mp4" type="video/mp4" />
+      <source src={landingVideo} type="video/mp4" />
+      <a href={landingVideo}>영상 파일 열기</a>
     </video>
   );
 }
@@ -183,72 +163,17 @@ export default function IntroPage() {
         <p className="landing-notice" role="status">회원 탈퇴가 완료되었습니다.</p>
       )}
       <section className="landing-hero" aria-labelledby="landing-title">
-        <picture className="landing-hero__media landing-hero__media--image" aria-hidden="true">
-          <source
-            media="(max-width: 768px)"
-            srcSet="/images/hero-landing-20261018-mobile.webp"
-            type="image/webp"
-          />
-          <img
-            src="/images/hero-landing-20261018-desktop.webp"
-            alt=""
-            width="1920"
-            height="1080"
-            decoding="async"
-            fetchpriority="high"
-          />
-        </picture>
         <LandingHeroVideo />
-        <div className="landing-hero__veil" aria-hidden="true" />
-
         <div className="landing-hero__copy">
-          <p className="eyebrow">음성·영상에서 자동 자막 만들기 <span>V.1.4</span></p>
-          <h1 id="landing-title">프리뷰 자막 머신</h1>
-          <p className="landing-hero__statement">
-            자막에서 자유롭고 싶은 편집자라면?
-          </p>
-          <p className="landing-hero__description">
-            유튜브 편집부터 휴대폰 녹음까지, 1분 안에 자막을 완성하세요.
-            정확도 95% 이상! 맞춤법 교정까지 된 파일을 바로 편집하고 다운로드 할 수 있습니다.
-          </p>
-
+          <div>
+            <h1 id="landing-title">프리뷰 자막 머신 <span>v.1.5</span></h1>
+            <p className="landing-hero__description">음성·영상에서 자동 자막을 만들고 SRT, TXT, ASS로 저장하세요.</p>
+          </div>
           <div className="landing-hero__actions">
             <Link className="button button--primary" to="/transcribe">변환 시작하기</Link>
             <Link className="button button--secondary" to="/guide">사용법 보기</Link>
           </div>
-
-          <dl className="hero-facts">
-            <div>
-              <dt>지원 파일</dt>
-              <dd>m4a · mp4 · mp3 · wav</dd>
-            </div>
-            <div>
-              <dt>결과 형식</dt>
-              <dd>SRT · TXT · ASS</dd>
-            </div>
-            <div>
-              <dt>작업 방식</dt>
-              <dd>원문 보존 · 직접 편집</dd>
-            </div>
-          </dl>
         </div>
-      </section>
-
-      <section className="landing-section landing-promo" aria-label="PR-text 소개 영상">
-        <video
-          className="landing-promo__video"
-          controls
-          playsInline
-          preload="metadata"
-          poster="/images/pr-text-30s-poster.webp"
-          width="1920"
-          height="1080"
-          aria-label="PR-text 30초 소개 영상"
-        >
-          <source src="/videos/pr-text-30s.mp4" type="video/mp4" />
-          이 브라우저는 영상 재생을 지원하지 않습니다.{' '}
-          <a href="/videos/pr-text-30s.mp4">영상 파일 열기</a>
-        </video>
       </section>
 
       <section className="landing-section landing-product-proof" aria-labelledby="product-proof-title">
