@@ -6,8 +6,9 @@ import { transformWithEsbuild } from 'vite';
 import * as review from '../client/src/utils/subtitle-review.js';
 import * as drafts from '../client/src/utils/result-drafts.js';
 import * as ideas from '../client/src/utils/caption-ideas.js';
+import * as waveform from '../client/src/utils/local-waveform.js';
 import { formatSegmentTime } from '../client/src/utils/format-segment-time.js';
-import { buildSubtitleCues, generateASS, generateSRT } from '../src/services/subtitle.js';
+import { buildSubtitleCues, generateASS, generateSRT, generateTXT } from '../src/services/subtitle.js';
 
 const storage = () => { const values = new Map(); return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key), values }; };
 const candidateSegment = () => ({ start: 2, end: 2.2, text: '합성 안내', audioStartFloor: 1.8, timingSource: 'word',
@@ -146,9 +147,10 @@ test('manual range exports stay inside the selected speech range and keep ordina
   assert.match(generateASS([manual, next], { holdShortGaps: false }), /Dialogue: 0,0:00:02\.50,/);
 });
 
-let compiled;
+let compiled, compiledTimingReview;
 async function fixture({ segments = withNeighbours(), store = storage(), owner = 'owner', logId = 101, holdShortGaps = true, single = false, incoming = true, serverVerified = false, diarize = false } = {}) {
   compiled ||= (await transformWithEsbuild(await readFile(new URL('../client/src/pages/ResultPage.jsx', import.meta.url), 'utf8'), 'ResultPage.jsx', { loader: 'jsx', format: 'cjs', jsx: 'automatic' })).code;
+  compiledTimingReview ||= (await transformWithEsbuild(await readFile(new URL('../client/src/components/MissingTimingReview.jsx', import.meta.url), 'utf8'), 'MissingTimingReview.jsx', { loader: 'jsx', format: 'cjs', jsx: 'automatic' })).code;
   const hooks = [], effects = [], timers = new Map(), requests = [], urls = [], revoked = [], mediaByUrl = new Map(), navigations = [];
   let cursor = 0, dirty = true, tree, nextTimer = 0, nextUrl = 0, flush;
   let auth = { user: { id: owner }, token: 'synthetic-token' };
@@ -167,6 +169,12 @@ async function fixture({ segments = withNeighbours(), store = storage(), owner =
     '../contexts/AuthContext.jsx': { useAuth: () => auth }, '../utils/result-drafts.js': drafts,
     '../utils/caption-ideas.js': ideas, '../utils/subtitle-review.js': review, '../utils/format-segment-time.js': { formatSegmentTime } };
   const timer = (kind, fn, ms) => { const id = ++nextTimer; timers.set(id, { kind, fn, ms }); return id; };
+  const timingModule = { exports: {} };
+  const timingDeps = { react, 'react/jsx-runtime': deps['react/jsx-runtime'], '../utils/format-segment-time.js': { formatSegmentTime },
+    '../utils/subtitle-review.js': review, '../utils/local-waveform.js': waveform, './missing-timing-review.css': {} };
+  runInNewContext(compiledTimingReview, { module: timingModule, exports: timingModule.exports, window: {}, document: { body: { style: {} } },
+    require: name => { assert.ok(timingDeps[name], name); return timingDeps[name]; } });
+  deps['../components/MissingTimingReview.jsx'] = timingModule.exports;
   const module = { exports: {} };
   runInNewContext(compiled, { module, exports: module.exports, require: (name) => { assert.ok(deps[name], name); return deps[name]; }, sessionStorage: store,
     AbortController, Blob, File, crypto: { randomUUID: () => 'synthetic-request' },
@@ -342,4 +350,159 @@ test('candidate and current default starts round up to milliseconds before expli
     assert.match(generateSRT([saved], null, { holdShortGaps: false }), /00:00:10,005 -->/);
     page.unmount();
   }
+});
+
+test('Scribe display review can undo one merged export and restore it without changing words or timing', async () => {
+  const plan = { version: 1, turn: 2, left: [1, 1.2, '먼저...'], right: [1.3, 2.2, '먼저요.'] };
+  const segments = ['left', 'right'].map(side => ({
+    start: plan[side][0], end: plan[side][1], text: plan[side][2], timingSource: 'word',
+    scribeTurn: 2, scribeDisplayGroup: { ...plan, side },
+  }));
+  const page = await fixture({ segments, single: true });
+  assert.ok(page.nodes().some(n => n.type === 'p' && page.text(n).includes('300ms 먼저')));
+  page.button('원래 표시로 복원').props.onClick(); await page.settle(); await page.flush();
+  const saved = page.requests.find(r => r.method === 'PUT').body.segments;
+  assert.equal(saved[0].scribeKeepSeparate, true);
+  assert.equal(generateSRT(saved).split('\n\n').length, 2);
+  page.button('표시 조정 다시 적용').props.onClick(); await page.settle(); await page.flush();
+  const restored = page.requests.filter(r => r.method === 'PUT').at(-1).body.segments;
+  assert.deepEqual(restored, segments);
+  assert.equal(generateSRT(restored).split('\n\n').length, 1);
+});
+
+test('Scribe zero-duration dialogue is explicitly listed and stays excluded until source-backed manual timing', async () => {
+  for (const diarize of [false, true]) {
+    const marker = diarize ? { speaker: 0, scribeTimingMissing: true } : { scribeTurn: 0 };
+    const source = { start: 2, end: 2, text: '시간 없는 합성 대사', ...marker };
+    const next = { start: 3.1, end: 4, text: '다음 합성 대사', ...(diarize ? { speaker: 1 } : { scribeTurn: 1 }) };
+    const segments = [source, next], before = structuredClone(segments);
+    const page = await fixture({ segments, single: true, diarize });
+    assert.ok(page.nodes().some(node => node.props.role === 'alert' && page.text(node).includes('시간 미확정 대사 1개는 SRT·ASS에서 제외됩니다')));
+    assert.ok(page.nodes().some(node => node.type === 'p' && page.text(node).includes(source.text)));
+    await page.segmentsMode();
+    assert.equal(page.mainText().props.value, source.text);
+    assert.equal(page.byId('review-start-0').props.value, '2.000');
+    if (diarize) assert.equal(page.byId('review-start-1'), undefined);
+    assert.equal(page.button('이 시간 적용·확인').props.disabled, true);
+    assert.doesNotMatch(generateSRT(segments), /시간 없는 합성 대사/);
+    assert.doesNotMatch(generateASS(segments), /시간 없는 합성 대사/);
+    const player = await page.connectAudio();
+    await page.button('앞뒤 포함 듣기').props.onClick();
+    assert.equal(player.currentTime, 1.5);
+    assert.equal(player.plays, 1);
+    assert.equal(page.requests.length, 0);
+    await page.inputTimes('1.900', '2.300');
+    page.button('이 시간 적용·확인').props.onClick(); await page.settle();
+    assert.equal(page.byId('missing-timing-review-0'), undefined);
+    assert.ok(!page.nodes().some(node => node.props.role === 'alert' && page.text(node).includes('시간 미확정 대사')));
+    await page.flush();
+    const saved = page.requests.find(({ method }) => method === 'PUT').body.segments;
+    assert.deepEqual([saved[0].start, saved[0].end, saved[0].timingSource], [1.9, 2.3, 'manual']);
+    assert.deepEqual(saved[0].subtitleReview.originalTiming, { start: 2, end: 2 });
+    assert.equal(review.getSubtitleTimingConfirmation(saved[0]).status, 'confirmed');
+    assert.equal(saved[0].scribeTimingMissing, source.scribeTimingMissing);
+    assert.equal(saved[0].scribeTurn, source.scribeTurn);
+    assert.deepEqual(saved[1], next);
+    assert.match(generateSRT(saved), /시간 없는 합성 대사/);
+    assert.match(generateASS(saved), /시간 없는 합성 대사/);
+    page.unmount();
+    const reopened = await fixture({ segments, store: page.store, single: true, diarize }); await reopened.segmentsMode();
+    assert.equal(reopened.byId('review-start-0').props.value, '1.900');
+    assert.equal(reopened.byId('missing-timing-review-0'), undefined);
+    reopened.unmount(); assert.deepEqual(segments, before);
+  }
+});
+
+test('a missing diarized row between fixed overlapping speakers explains TXT preservation without shifting dialogue', async () => {
+  const segments = [
+    { start: 1, end: 2.2, text: '앞 합성 대사', speaker: 0 },
+    { start: 2, end: 2, text: '겹친 합성 대사', speaker: 1, scribeTimingMissing: true },
+    { start: 2, end: 3, text: '뒤 합성 대사', speaker: 0 },
+  ];
+  const original = structuredClone(segments);
+  const page = await fixture({ segments, single: true, diarize: true });
+  const conflict = /앞뒤 화자 구간 사이에 빈 시간이 없어.*TXT/;
+  assert.match(page.text(page.nodes()), conflict);
+  await page.segmentsMode();
+  await page.connectAudio();
+  page.byId('review-start-1').props.onChange({ target: { value: '2.000' } });
+  page.byId('review-end-1').props.onChange({ target: { value: '2.300' } });
+  await page.settle();
+  page.button('이 시간 적용·확인').props.onClick();
+  await page.settle();
+  assert.ok(page.nodes().some(node => node.props.role === 'alert' && conflict.test(page.text(node))));
+  page.byId('missing-timing-review-1').props.onClick({ currentTarget: { focus() {} } });
+  await page.settle();
+  assert.match(page.text(page.nodes().find(node => node.props.role === 'dialog')), conflict);
+  page.byId('timing-batch-end-1').props.onChange({ target: { value: '2.300' } });
+  await page.settle();
+  await page.byId('timing-batch-apply').props.onClick();
+  await page.settle();
+  assert.match(page.text(page.byId('timing-batch-error')), conflict);
+  assert.equal(page.requests.length, 0);
+  assert.deepEqual(segments, original);
+  assert.match(generateTXT(segments), /겹친 합성 대사/);
+  assert.doesNotMatch(generateSRT(segments), /겹친 합성 대사/);
+  assert.doesNotMatch(generateASS(segments), /겹친 합성 대사/);
+  page.unmount();
+});
+
+test('a diarized point with a free gap can still be placed and editable adjacent points can share an update', () => {
+  const point = { start: 2, end: 2, text: '미확정 합성 대사', speaker: 1, scribeTimingMissing: true };
+  const previous = { start: 1, end: 2, text: '합성 앞말', speaker: 0 };
+  const next = { start: 2.4, end: 3, text: '합성 뒷말', speaker: 0 };
+  assert.equal(review.validateSubtitleTiming([previous, point, next], 1, 2, 2.2), null);
+  assert.match(review.validateSubtitleTiming([previous, point, next], 1, 1.9, 2.2), /침범/);
+  assert.match(review.validateSubtitleTiming([previous, point, { ...next, start: 2 }], 1, 2, 2.2), /빈 시간이 없어.*TXT/);
+  const together = [previous, point, { ...point, speaker: 0 }, next];
+  const entries = [{ index: 1, start: 2, end: 2.1 }, { index: 2, start: 2.1, end: 2.4 }];
+  assert.equal(review.validateSubtitleTimingBatch(together, entries).error, null);
+});
+
+test('zero-duration timing repair is restricted to marked Scribe dialogue and rejects invalid ranges', () => {
+  const source = { start: 2, end: 2, text: '시간 미확정 합성 대사' };
+  assert.equal(review.isScribeTimingMissing(source), false);
+  assert.equal(review.confirmSubtitleTiming(source, 2, 2.3), source);
+  for (const marker of [{ scribeTurn: 0 }, { scribeTimingMissing: true, speaker: 0 }]) {
+    const segment = { ...source, ...marker };
+    assert.equal(review.isScribeTimingMissing(segment), true);
+    for (const [start, end] of [[2, 2], [2.3, 2], [-1, 2], [NaN, 2.3]]) {
+      assert.equal(review.confirmSubtitleTiming(segment, start, end), segment);
+    }
+    const repaired = review.confirmSubtitleTiming(segment, 2, 2.3);
+    assert.equal(review.isScribeTimingMissing(repaired), false);
+    assert.equal(review.isScribeTimingRepair(repaired), true);
+    const edited = review.editSubtitleText(repaired, '수동으로 바꾼 대사');
+    assert.deepEqual(edited.subtitleReview.originalTiming, { start: 2, end: 2 });
+    assert.equal(review.isScribeTimingMissing(edited), false);
+    assert.equal(review.isScribeTimingRepair(edited), true);
+    assert.equal(review.getSubtitleTimingConfirmation(edited), undefined);
+    const store = storage();
+    drafts.writeResultDraft(store, 'owner', 101, { segments: [edited], baseSignature: review.subtitleEditSignature([segment]) });
+    assert.deepEqual(drafts.readResultDraft(store, 'owner', 101, [segment]).segments[0], edited);
+  }
+});
+
+test('batch ZIP screens disclose unresolved timing exclusions', async () => {
+  const source = await readFile(new URL('../client/src/components/BatchTranscriptionPanel.jsx', import.meta.url), 'utf8');
+  const component = source.slice(source.indexOf('export function BatchImportNotice'), source.indexOf('export default function'));
+  assert.match(component, /시간 미확정 대사는 SRT·ASS에서 제외됩니다/);
+  assert.match(component, /각 파일의 결과에서 해당 대사를 확인/);
+});
+
+test('an audio-only point suggestion is never pre-applied and only loads into its bound row', async () => {
+  const source = { start: 2, end: 2, text: '확인용 합성 문구', scribeTurn: 0, scribeTimingMissing: true,
+    scribeAudioCandidate: { version: 1, start: 2, end: 2.24, sourceEnd: 2, matchingText: '확인용 합성 문구' } };
+  const page = await fixture({ segments: [source], single: true });
+  await page.segmentsMode();
+  assert.equal(page.byId('review-end-0').props.value, '2.000');
+  await page.connectAudio(8);
+  page.button('시간 후보 불러오기').props.onClick(); await page.settle();
+  assert.equal(page.byId('review-end-0').props.value, '2.240');
+  assert.equal(page.requests.filter(r => r.method === 'PUT').length, 0);
+  assert.equal(generateSRT([source]), '');
+  page.button('이 시간 적용·확인').props.onClick(); await page.settle(); await page.flush();
+  const saved = page.requests.find(r => r.method === 'PUT').body.segments;
+  assert.match(generateSRT(saved), /00:00:02,000 --> 00:00:02,240/);
+  page.unmount();
 });

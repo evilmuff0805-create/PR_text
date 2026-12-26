@@ -14,6 +14,8 @@ import { createTranscriptionBatchesRouter } from './routes/transcription-batches
 import { createTranscriptionBatches } from './services/transcription-batches.js';
 import { supabaseAdmin } from './lib/supabase.js';
 import { probeAudioDuration } from './services/whisper.js';
+import { validateTranscriptionProvider } from './services/scribe.js';
+import { getCaptionIdeasModel } from './services/caption-ideas.js';
 import downloadRouter from './routes/download.js';
 import translateRouter from './routes/translate.js';
 import captionIdeasRouter, { CAPTION_IDEA_GENERATION_PATHS } from './routes/caption-ideas.js';
@@ -50,6 +52,13 @@ if (missingEnv.length > 0) {
 }
 
 try {
+  // Reject an incomplete rollout before any worker can claim an existing job.
+  const provider = validateTranscriptionProvider();
+  const ideas = getCaptionIdeasModel();
+  console.log('[ENV] AI', JSON.stringify({
+    transcription: provider,
+    captionIdeas: ['gpt-6-luna', 'gpt-5.6-luna'].includes(ideas) ? ideas : 'custom',
+  }));
   const paymentsEnabled = process.env.PAYMENTS_ENABLED === 'true';
   const { environment, integration } = validateTossKeyPair({
     clientKey: process.env.TOSS_CLIENT_KEY,

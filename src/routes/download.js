@@ -3,6 +3,7 @@ import { generateSRT, generateTXT, generateASS } from '../services/subtitle.js';
 import { isLocallyExcluded } from '../services/subtitle-review.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { validateSubtitleSegments } from '../services/subtitle-payload.js';
+import { pendingTimingCount } from '../services/pending-timing.js';
 import {
   MAX_SPEAKERS,
   normalizeStoredSpeakerMetadata,
@@ -81,6 +82,11 @@ router.post('/', authMiddleware, (req, res) => {
     const prepared = prepareDownloadPayload(req.body);
     if (prepared.error) return res.status(400).json({ error: prepared.error });
     const { segments, format, assOptions, speakerColors, holdShortGaps } = prepared;
+    const pending = format === 'txt' ? 0 : pendingTimingCount(segments);
+    if (pending && req.body.acknowledgedMissingCount !== pending) {
+      return res.status(409).json({ code: 'PENDING_TIMING', count: pending,
+        error: `시간 미확정 대사 ${pending}개가 빠집니다. 시간을 확인하거나 제외에 동의해 주세요.` });
+    }
 
     const colors = speakerColors && Object.keys(speakerColors).length > 0 ? speakerColors : null;
 

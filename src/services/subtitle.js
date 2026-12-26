@@ -3,6 +3,8 @@ import { alignKoreanSegmentWithWordTimings } from './korean-word-timing.js';
 import { annotateSubtitleReviews, mergeSubtitleReviews, overlapTrimReview, retainManualSubtitleRange, getBoundLocalExclusion, isLocallyExcluded } from './subtitle-review.js';
 import { getBoundFixedCuePlan } from './fixed-cue-plan.js';
 import { getBoundLocalStartEvidence } from './local-start-evidence.js';
+import { isScribeTimingMissing } from './pending-timing.js';
+import { applyScribeDisplay } from './scribe-display.js';
 
 // Transient ownership survives splitting/merging, but is never serialized into
 // API captions. Local exclusion is applied only after the full timeline freezes.
@@ -120,6 +122,7 @@ function splitSegment(segment, maxLen = SUBTITLE_MAX_CHARS) {
     ...(review.timingStatus ? { timingStatus: review.timingStatus } : {}),
   } : undefined;
   const withReview = cue => ({ ...cue,
+    ...(segment.scribeTurn !== undefined ? { scribeTurn: segment.scribeTurn } : {}),
     ...(segment[SUBTITLE_SOURCE_INDICES] ? { [SUBTITLE_SOURCE_INDICES]: segment[SUBTITLE_SOURCE_INDICES] } : {}),
     ...(cueReview ? { subtitleReview: cueReview } : {}),
   });
@@ -212,6 +215,7 @@ function prepareOrdinarySources(segments) {
   for (let index = 0; index < sorted.length;) {
     let groupEnd = index + 1;
     while (groupEnd < sorted.length && sorted[groupEnd].start === sorted[index].start
+      && sorted[groupEnd - 1].scribeTurn === sorted[groupEnd].scribeTurn
       && !getBoundFixedCuePlan(sorted[groupEnd - 1]) && !getBoundFixedCuePlan(sorted[groupEnd])) groupEnd += 1;
     const group = sorted.slice(index, groupEnd);
     grouped.push({
@@ -234,6 +238,7 @@ function prepareOrdinarySources(segments) {
     const gap = previous ? segment.start - previous.end : Infinity;
     // Match the existing ordinary 0.3s merge allowance; diarization never enters here.
     if (previous && gap >= 0 && gap <= 0.3 + 1e-9
+      && previous.scribeTurn === segment.scribeTurn
       && !getBoundFixedCuePlan(previous) && !getBoundFixedCuePlan(segment)
       && !Array.isArray(previous.sourceWords) && !Array.isArray(segment.sourceWords)
       && previous.timingSource !== 'speech_window' && segment.timingSource !== 'speech_window'
@@ -261,6 +266,36 @@ function prepareOrdinarySources(segments) {
     const reviewed = next ? overlapTrimReview(segment, next.start) : segment;
     return { ...reviewed, end: next ? Math.min(segment.end, next.start) : segment.end };
   });
+}
+
+// A point is dialogue awaiting review. It cannot be emitted as a timed SRT
+// cue, but an earlier caption may not occupy its place while it is pending.
+function scribePointBoundary(segments) {
+  const points = segments.filter(isScribeTimingMissing).map(s => s.start).sort((a, b) => a - b);
+  return start => {
+    let lo = 0, hi = points.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (points[mid] < start - 1e-9) lo = mid + 1;
+      else hi = mid;
+    }
+    return points[lo] ?? Infinity;
+  };
+}
+
+// A reading allowance is presentation only. Never write it back as an
+// acoustic endpoint or feed it into alignment, grammar or audio analysis.
+function scribeReadingEnd(cue, segments) {
+  const owners = cue[SUBTITLE_SOURCE_INDICES];
+  const row = owners?.length === 1 && segments[owners[0]];
+  if (!row || !Number.isSafeInteger(row.scribeTurn) || row.scribeTurn < 0
+    || row.start !== cue.start || row.end !== cue.end || cleanText(row.text) !== cue.text
+    || row.timingSource === 'manual' || row.scribeTimingMissing || row.fixedCuePlan
+    || row.wordAlignedCues || row.subtitleReview?.timingConfirmation || row.subtitleReview?.localStart
+    || row.subtitleReview?.localExclusion || row.subtitleReview?.timingCandidate) return cue.end;
+  const plain = cue.text.normalize('NFC').replace(/[\s.,!?…。！？]/gu, '');
+  if (!/^[가-힣]{1,5}$/u.test(plain)) return cue.end;
+  return Math.max(cue.end, cue.start + (plain.length <= 2 ? .4 : .6));
 }
 
 export function buildSubtitleCues(segments, options = {}) {
@@ -324,16 +359,22 @@ export function buildSubtitleCues(segments, options = {}) {
     });
   }
   if (ordinary && options?.holdShortGaps !== false) {
-    // Export-only display continuity: preserve source/word times and splitting,
-    // then hold the preceding dialogue through at most one second of silence.
-    // Keep export-only display continuity limited to recognized dialogue cues.
+    // Audio repair identifies its targets before applying display-only rules.
+    // Keep the original short-gap threshold independent of the reading floor.
+    const speechAnalysis = options.speechAnalysis === true;
+    const pendingAt = speechAnalysis ? () => Infinity : scribePointBoundary(segments);
     cues = cues.map((cue, index) => {
       const next = cues[index + 1];
-      const gap = next ? next.start - cue.end : Infinity;
-      const crossesExclusion = next && barriers.some(range => range.start < next.start && range.end > cue.end);
-      return gap > 0 && gap <= 1 + 1e-9 && !crossesExclusion
-        ? { ...cue, end: next.start, holdEndAtNextStart: true } : cue;
+      if (!next || next.start <= cue.end) return cue;
+      const hold = next.start - cue.end <= 1 + 1e-9;
+      const requested = hold ? next.start : speechAnalysis ? cue.end : scribeReadingEnd(cue, segments);
+      const end = Math.min(requested, pendingAt(cue.start), next.start);
+      if (end <= cue.end + 1e-9 || barriers.some(range => range.start < end && range.end > cue.end)) return cue;
+      return hold && end === next.start ? { ...cue, end, holdEndAtNextStart: true } : { ...cue, end };
     });
+    if (!speechAnalysis && segments.some(s => s.scribeDisplayGroup || s.scribeDisplayEnd)) {
+      cues = applyScribeDisplay(cues, segments, SUBTITLE_SOURCE_INDICES);
+    }
   }
   return options?.includeSourceIndices === true ? cues : cues.map(({ [SUBTITLE_SOURCE_INDICES]: ignored, ...cue }) => cue);
 }
@@ -388,9 +429,16 @@ export function generateSRT(segments, speakerColors = null, options = {}) {
 
 export function generateTXT(segments) {
   if (!segments || segments.length === 0) return '';
+  // A plain transcript does not need a duration. Preserve point rows even
+  // when another dialogue was explicitly excluded from this transcript.
   if (segments.some(isLocallyExcluded)
     && segments.every(segment => segment.speaker === undefined || segment.speaker === null || segment.speaker === '')) {
-    return buildSubtitleCues(segments, { holdShortGaps: false }).map(segment => cleanText(segment.text)).join(' ');
+    const cues = buildSubtitleCues(segments, { holdShortGaps: false });
+    if (segments.some(isScribeTimingMissing)) {
+      // Keep the same exclusion conflict checks as timed formats above.
+      return segments.filter(s => !isLocallyExcluded(s)).map(s => cleanText(s.text)).join(' ');
+    }
+    return cues.map(segment => cleanText(segment.text)).join(' ');
   }
   return segments.map((seg) => cleanText(seg.text)).join(' ');
 }

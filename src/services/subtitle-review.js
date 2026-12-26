@@ -70,6 +70,21 @@ export function normalizeTimingReview(value, { confirmation = false } = {}) {
 // Manual ranges are editor data, not an assertion of phoneme ground truth.
 // Discard old word-derived splits only for a bounded, explicit manual range.
 export function retainManualSubtitleRange(segment) {
+  // A provider point has no usable word range. Only a confirmation bound to
+  // that exact point, text and replacement range can repair a speaker row.
+  const raw = segment?.subtitleReview;
+  const point = raw?.originalTiming;
+  const confirmed = raw?.timingConfirmation;
+  if (segment?.scribeTimingMissing === true && segment.timingSource === 'manual'
+    && raw?.version === 1 && finiteTime(point?.start) && point.start === point.end
+    && confirmed?.status === 'confirmed' && confirmed.sourceStart === point.start && confirmed.sourceEnd === point.end
+    && typeof segment.text === 'string' && segment.text.trim() && confirmed.matchingText === segment.text
+    && confirmed.start === segment.start && confirmed.end === segment.end
+    && finiteTime(segment.start) && finiteTime(segment.end) && segment.end > segment.start
+    && (!finiteTime(segment.audioStartFloor) || segment.start >= segment.audioStartFloor)) {
+    const { sourceWords, wordAlignedCues, fixedCuePlan, ...manual } = segment;
+    return manual;
+  }
   const review = mergeSubtitleReviews(segment?.subtitleReview);
   const original = normalizeOriginalTiming(review?.originalTiming);
   const confirmation = normalizeTimingReview(review?.timingConfirmation, { confirmation: true });

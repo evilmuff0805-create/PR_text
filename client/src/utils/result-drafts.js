@@ -1,4 +1,4 @@
-import { getBoundFixedCuePlan, getSubtitleTimingConfirmation, normalizeCorrectionBinding, normalizeFixedCuePlan, normalizeLocalExclusion, normalizeLocalStartEvidence, normalizeReviewMemory, normalizeSubtitleReview, subtitleEditSignature, validateSubtitleTiming } from './subtitle-review.js';
+import { getBoundFixedCuePlan, getSubtitleTimingConfirmation, isScribeTimingMissing, isScribeTimingRepair, normalizeCorrectionBinding, normalizeFixedCuePlan, normalizeLocalExclusion, normalizeLocalStartEvidence, normalizeReviewMemory, normalizeSubtitleReview, subtitleEditSignature, validateSubtitleTiming } from './subtitle-review.js';
 
 export const resultDraftKey = (ownerId, logId) => `resultEdits:v2:${ownerId}:${logId}`;
 export const lastResultKey = (ownerId) => `lastResult:v2:${ownerId}`;
@@ -29,10 +29,16 @@ function hasManualTimingOrigin(edited, source) {
 function validTimeEdits(edited, source) {
   const hasTimeChanges = edited.some((segment, index) => !sameRange(segment, source[index]));
   if (!hasTimeChanges) return true;
-  if (source.some(hasSpeaker)) return false;
+  if (source.some(hasSpeaker) && edited.some((segment, index) => !sameRange(segment, source[index]) && !isScribeTimingRepair(source[index]))) return false;
   const timeline = edited.map((segment, index) => ({ ...segment, audioStartFloor: source[index].audioStartFloor }));
   return edited.every((segment, index) => sameRange(segment, source[index])
-    || (hasManualTimingOrigin(segment, source[index]) && !validateSubtitleTiming(timeline, index, segment.start, segment.end)));
+    || (hasManualTimingOrigin(segment, source[index]) && (
+      // A point may be restored only to its bound original provider timestamp.
+      (isScribeTimingMissing(segment) && sameRange(segment, segment.subtitleReview?.originalTiming)
+        && segment.subtitleReview?.timingConfirmation === undefined
+        && (!Number.isFinite(timeline[index - 1]?.end) || segment.start >= timeline[index - 1].end)
+        && (!Number.isFinite(timeline[index + 1]?.start) || segment.end <= timeline[index + 1].start))
+      || !validateSubtitleTiming(timeline, index, segment.start, segment.end))));
 }
 
 // An acknowledged local save may supersede only its exact original route/context snapshot.
@@ -94,6 +100,10 @@ export function readResultDraft(storage, ownerId, logId, segments) {
       const edited = draft.segments[index];
       const review = normalizeSubtitleReview(edited.subtitleReview ?? segment.subtitleReview, edited.text);
       const restored = { ...segment, start: edited.start, end: edited.end, text: edited.text, ...(review ? { subtitleReview: review } : {}) };
+      if (segment.scribeDisplayGroup || segment.scribeDisplayEnd) {
+        if (edited.scribeKeepSeparate === true) restored.scribeKeepSeparate = true;
+        else delete restored.scribeKeepSeparate;
+      }
       const fixedPlan = getBoundFixedCuePlan(edited);
       if (fixedPlan) restored.fixedCuePlan = fixedPlan;
       else delete restored.fixedCuePlan;

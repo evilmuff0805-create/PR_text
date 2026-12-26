@@ -186,6 +186,7 @@ function alignValidatedText(segment, text, words, wordLengths, maxChars, maxPaus
         start,
         end,
         text: text.slice(cuts[firstWord], cuts[afterLastWord]).trim(),
+        ...(segment.scribeTurn !== undefined ? { scribeTurn: segment.scribeTurn } : {}),
       });
       firstWord = afterLastWord;
     }

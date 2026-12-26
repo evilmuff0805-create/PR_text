@@ -48,6 +48,7 @@ async function fixture({ segments = [candidateSegment()], store = storage(), own
   const deps = { react, 'react/jsx-runtime': { jsx: element, jsxs: element, Fragment: 'Fragment' },
     'react-router-dom': { useLocation: () => ({ state: routeState, pathname: '/result' }), useNavigate: () => (...args) => { navigations.push(args); if (wrapper && args[1]?.replace) { routeState = args[1].state; dirty = true; } } },
     '../contexts/AuthContext.jsx': { useAuth: () => auth }, '../utils/result-drafts.js': drafts,
+    '../components/MissingTimingReview.jsx': { default: () => null },
     '../utils/caption-ideas.js': ideas, '../utils/subtitle-review.js': review, '../utils/format-segment-time.js': { formatSegmentTime } };
   const timer = (kind, fn, ms) => { const id = ++nextTimer; timers.set(id, { kind, fn, ms }); return id; };
   const documentNodes = new Map(), documentEvents = [];

@@ -152,7 +152,7 @@ test('model priority stays caption-specific with no sampling or reasoning overri
   const saved = process.env.CAPTION_IDEAS_MODEL;
   try {
     delete process.env.CAPTION_IDEAS_MODEL;
-    assert.equal(getCaptionIdeasModel(), 'gpt-5.6-luna');
+    assert.equal(getCaptionIdeasModel(), 'gpt-6-luna');
     process.env.CAPTION_IDEAS_MODEL = '  caption-override  ';
     assert.equal(getCaptionIdeasModel(), 'caption-override');
     const request = buildCaptionIdeaRequest('장면', 'situation', 'injected-model');
@@ -160,6 +160,42 @@ test('model priority stays caption-specific with no sampling or reasoning overri
     assert.equal('temperature' in request, false);
     assert.equal('top_p' in request, false);
     assert.equal('reasoning_effort' in request, false);
+  } finally {
+    if (saved === undefined) delete process.env.CAPTION_IDEAS_MODEL;
+    else process.env.CAPTION_IDEAS_MODEL = saved;
+  }
+});
+
+test('all four styles use Luna 6 by default and can revert without changing prompts or quota', async () => {
+  const saved = process.env.CAPTION_IDEAS_MODEL;
+  const requests = [];
+  const client = {
+    moderations: { create: async () => safeModeration() },
+    chat: { completions: { create: async request => {
+      requests.push(request);
+      return {
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ ideas: ['하나', '둘', '셋'] }) } }],
+        usage: { prompt_tokens: 1000, completion_tokens: 100 },
+      };
+    } } },
+  };
+  try {
+    for (const mode of ['entertainment', 'emotion', 'situation', 'emphasis']) {
+      for (const context of [undefined, { before: ['가방을 연다'], after: ['다시 닫는다'] }]) {
+        delete process.env.CAPTION_IDEAS_MODEL;
+        const current = await generateCaptionIdeas('칫솔을 꺼낸다', mode, { client, context });
+        assert.equal(current.model, 'gpt-6-luna');
+        assert.equal(current.estimatedCostUsd, 0.00015);
+        process.env.CAPTION_IDEAS_MODEL = 'gpt-5.6-luna';
+        const prior = await generateCaptionIdeas('칫솔을 꺼낸다', mode, { client, context });
+        assert.equal(prior.model, 'gpt-5.6-luna');
+        assert.equal(prior.estimatedCostUsd, 0.00032);
+        assert.equal(requests.length, 2);
+        const [next, old] = requests.splice(0);
+        assert.equal(old.model, prior.model);
+        assert.deepEqual(next, { ...old, model: current.model });
+      }
+    }
   } finally {
     if (saved === undefined) delete process.env.CAPTION_IDEAS_MODEL;
     else process.env.CAPTION_IDEAS_MODEL = saved;

@@ -14,6 +14,7 @@ import { supabaseAdmin } from '../lib/supabase.js';
 import { randomUUID } from 'crypto';
 import { performance } from 'perf_hooks';
 import { enqueueDiarizationJob } from '../services/diarization-jobs.js';
+import { scribeEnabled } from '../services/scribe.js';
 import { joinSegmentText, processTranscriptionSegments } from '../services/transcription-processing.js';
 
 const router = Router();
@@ -119,6 +120,7 @@ function completeTiming(req, res, outcome) {
     probe: timing.probeMs,
     split: timing.splitMs,
     compress: timing.compressionMs,
+    scribe: timing.scribeMs,
     openai: timing.openaiMs,
     transcription: timing.transcriptionMs,
     correction: timing.correctionMs,
@@ -183,6 +185,7 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
     const polishMode = req.body.polishMode === undefined ? 'preserve' : req.body.polishMode;
     if (!['preserve', 'grammar'].includes(polishMode)) return res.status(400).json({ error: '문법 다듬기 옵션을 확인해 주세요.' });
     const diarize = req.body.diarize === 'true' || req.body.diarize === true;
+    const useScribe = scribeEnabled();
     const probeStartedAt = performance.now();
     let durationSeconds = null;
     try {
@@ -191,6 +194,13 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
       console.warn(`[transcribe.duration] 길이 사전 확인 실패: ${probeErr.message}`);
     } finally {
       req.transcriptionTiming.probeMs = performance.now() - probeStartedAt;
+    }
+
+    if (durationSeconds === null && (diarize || useScribe)) {
+      completeTiming(req, res, 'duration_probe_required');
+      return res.status(422).json({
+        error: '파일 길이를 확인하지 못했습니다. 다른 형식으로 다시 시도해 주세요.',
+      });
     }
 
     if (durationSeconds !== null) {
@@ -206,13 +216,6 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
     }
 
     if (diarize) {
-      if (durationSeconds === null) {
-        completeTiming(req, res, 'duration_probe_required_for_diarization');
-        return res.status(422).json({
-          error: '다화자 변환을 위해 파일 길이를 확인하지 못했습니다. 다른 형식으로 다시 시도해주세요.',
-        });
-      }
-
       if (durationSeconds > DIARIZATION_MAX_AUDIO_SECONDS) {
         completeTiming(req, res, 'diarization_duration_limit');
         return res.status(400).json({
@@ -269,6 +272,7 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
     req.transcriptionTiming.transcriptionMs = performance.now() - transcriptionStartedAt;
     req.transcriptionTiming.compressionMs = result.timings?.compressionMs;
     req.transcriptionTiming.splitMs = result.timings?.splitMs;
+    req.transcriptionTiming.scribeMs = result.timings?.scribeMs;
     req.transcriptionTiming.openaiMs = result.timings?.openaiMs;
     req.transcriptionTiming.openaiAggregateMs = result.timings?.openaiAggregateMs;
     req.transcriptionTiming.openaiAttempts = result.timings?.openaiAttempts;
@@ -361,6 +365,7 @@ router.post('/', createTiming, timedAuth, timedUpload, async (req, res) => {
   } catch (err) {
     console.error('[transcribe]', err.message);
     completeTiming(req, res, 'error');
+    if (err.code === 'CONFIGURATION') return res.status(503).json({ error: err.message, code: err.code });
     if (err.code === 'CONNECTION') return res.status(503).json({ error: err.message, retryable: true });
     if (err.code === 'QUOTA') return res.status(503).json({ error: err.message });
     if (err.code === 'RATELIMIT') return res.status(429).json({ error: err.message });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { validateTranscriptionProvider } from './scribe.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -39,7 +40,7 @@ export function validateTranscriptionBatch({ batchKey, language = null, polishMo
   return { batchKey: batchKey.toLowerCase(), language, polishMode, files: normalized };
 }
 
-/** No environment, client singleton or worker is imported here: fixtures can
+/** No environment loader, client singleton or worker is imported here: fixtures can
  * supply an isolated database, in-memory Storage and synthetic duration probe. */
 export function createTranscriptionBatches({ database, probe, enabled = () => process.env.TRANSCRIPTION_BATCHES_ENABLED === 'true', abortOperation = () => {} } = {}) {
   if (!database?.rpc || !database?.storage?.from || typeof probe !== 'function') throw new TypeError('Batch database and duration probe are required.');
@@ -73,6 +74,7 @@ export function createTranscriptionBatches({ database, probe, enabled = () => pr
     fields(input, ['userId', 'batchKey', 'language', 'polishMode', 'files']);
     const { userId } = input;
     const normalized = validateTranscriptionBatch(input);
+    validateTranscriptionProvider();
     const fingerprint = hash(JSON.stringify(normalized.polishMode === 'preserve'
       ? { language: normalized.language, files: normalized.files }
       : { language: normalized.language, polishMode: normalized.polishMode, files: normalized.files }));
@@ -87,6 +89,7 @@ export function createTranscriptionBatches({ database, probe, enabled = () => pr
   }
   async function upload({ userId, batchId, itemId, buffer, filename, contentType }) {
     assertId(itemId);
+    validateTranscriptionProvider();
     const batch = await required(batchId, userId);
     if (!batch.items.some((item) => item.id === itemId)) throw Object.assign(new Error('묶음 파일을 찾을 수 없습니다.'), { status: 404, code: 'TB404' });
     if (!Buffer.isBuffer(buffer) || buffer.length < 1 || buffer.length > MAX_BYTES || typeof filename !== 'string' || filename.length > 500 || CONTROL.test(filename) || !AUDIO_EXTENSION.test(filename) || !AUDIO_MIMES.has(contentType)) throw invalid('지원하는 오디오 파일을 선택해주세요.');
@@ -130,11 +133,13 @@ export function createTranscriptionBatches({ database, probe, enabled = () => pr
   async function start({ userId, batchId, requestId, expectedCredits }) {
     assertId(batchId); assertId(requestId);
     if (!Number.isSafeInteger(expectedCredits) || expectedCredits < 1 || expectedCredits > 2_147_483_647) throw invalid('예약할 총 변환 시간을 확인해주세요.');
+    validateTranscriptionProvider();
     await rpc('start_transcription_batch', { p_user_id: userId, p_batch_id: batchId, p_request_id: requestId, p_expected_credits: expectedCredits });
     return required(batchId, userId);
   }
   async function retry({ userId, batchId, itemId, requestId }) {
     assertId(batchId); assertId(itemId); assertId(requestId);
+    validateTranscriptionProvider();
     await rpc('retry_transcription_batch_item', { p_user_id: userId, p_batch_id: batchId, p_item_id: itemId, p_request_id: requestId });
     return required(batchId, userId);
   }

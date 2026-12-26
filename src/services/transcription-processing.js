@@ -1,3 +1,4 @@
+import { finalizeScribeContinuity } from './scribe-continuity.js';
 import { performance } from 'perf_hooks';
 import { processSegmentsWithTiming } from './postprocess.js';
 import { normalizeLanguage } from './language.js';
@@ -148,7 +149,10 @@ export const MIN_SEGMENT_CHARS = 5;
 const MAX_MERGE_GAP_SECONDS = 0.3;
 
 function canMergeAdjacentSegments(left, right, preserveWordTimings) {
+  if (left.scribeTimingMissing || right.scribeTimingMissing) return false;
   if (left.speaker !== right.speaker) return false;
+  // Ordinary Scribe has private turn IDs, without enabling speaker UI/styles.
+  if (left.scribeTurn !== right.scribeTurn) return false;
   // Keep timed ordinary responses separate. Merging here would discard words
   // and make a brief response cover the silence before the following source.
   if (preserveWordTimings && !hasSpeakerLabel(left) && [left, right].some((segment) => (
@@ -256,6 +260,7 @@ function refineEnglishSegment(segment) {
     } else {
       cue = { start: token.start, end: token.end, text: token.text };
       if (segment.speaker !== undefined) cue.speaker = segment.speaker;
+      if (segment.scribeTurn !== undefined) cue.scribeTurn = segment.scribeTurn;
     }
   }
   if (cue) refined.push(cue);
@@ -308,6 +313,7 @@ export function refineKoreanSegmentsWithWordTimings(segments, { originalSegments
     // have complete, matching word timings and speech itself is adjacent.
     // Each source participates in at most one such join; no timing is invented.
     if (aligned.aligned && next && !hasSpeakerLabel(next)
+      && source.scribeTurn === next.scribeTurn
       && typeof subtitleReview?.candidateText !== 'string'
       && typeof next.subtitleReview?.candidateText !== 'string'
       && isKoreanDependentPredicateTail(sourceText, next.text)) {
@@ -353,6 +359,7 @@ export function refineKoreanSegmentsWithWordTimings(segments, { originalSegments
       end: cues.at(-1).end,
       text: sourceText,
       timingSource: 'word',
+      ...(source.scribeTurn !== undefined ? { scribeTurn: source.scribeTurn } : {}),
       // Lossless tuples avoid repeating JSON keys for every cue in long jobs.
       wordAlignedCues: cues.map(({ start, end, text }) => [start, end, text]),
       ...(Number.isFinite(source.audioStartFloor) ? { audioStartFloor: source.audioStartFloor } : {}),
@@ -376,7 +383,7 @@ export function refineKoreanSegmentsWithWordTimings(segments, { originalSegments
 }
 
 export async function processTranscriptionSegments(segments, language, { correct, polishMode = 'preserve', signal, polishLines,
-  audioBuffer, originalname, analyzeLocalAudio, analyzeLocalStartAudio } = {}) {
+  audioBuffer, originalname, analyzeLocalAudio, analyzeLocalStartAudio, batch = false } = {}) {
   // 교정 전에 합친다. GPT가 잘린 조각이 아니라 온전한 문장을 보게 된다.
   const repetitionFilteredSegments = filterWhisperRepetitionLoops(segments);
   if (repetitionFilteredSegments.length !== segments.length) {
@@ -489,8 +496,20 @@ export async function processTranscriptionSegments(segments, language, { correct
     finalSegments = local.segments;
     localStartReview = local.summary;
   } catch { /* Preserve completed dialogue when local start verification fails. */ }
+  let scribeContinuity;
+  if (normalizeLanguage(language) === 'ko' && audioBuffer && segments.some(s => Number.isSafeInteger(s.scribeTurn))) {
+    try {
+      const finalized = await finalizeScribeContinuity(finalSegments, { buffer: audioBuffer, originalname, signal,
+        sourceSegments: segments, batch });
+      finalSegments = finalized.segments;
+      scribeContinuity = finalized.summary;
+    } catch { /* Local analysis cannot discard an otherwise completed transcription. */
+      scribeContinuity = { unavailable: true };
+    }
+  }
   return {
     segments: finalSegments,
+    ...(scribeContinuity ? { scribeContinuity } : {}),
     ...(localStartReview ? { localStartReview } : {}),
     ...(grammarPolish ? { grammarPolish } : {}),
     ...(localTranscriptReview ? { localTranscriptReview } : {}),

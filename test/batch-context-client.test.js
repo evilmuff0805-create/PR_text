@@ -39,6 +39,7 @@ async function hookFixture({ file = 'client/src/contexts/BatchTranscriptionConte
     '../utils/batch-transcription.js': { ...batchUtils, createBatchApi: (options) => batchUtils.createBatchApi({ ...options, fetchImpl }) },
     '../utils/result-drafts.js': drafts, '../utils/subtitle-review.js': subtitleReview, '../utils/upload-validation.js': uploadValidation, '../utils/wav-optimization.js': { optimizeLargeWavForUpload: async (file) => ({ file }) },
     '../utils/caption-ideas.js': captionIdeas, '../utils/format-segment-time.js': { formatSegmentTime }, ...dependencies };
+  deps['../components/MissingTimingReview.jsx'] = { default: () => null };
   const module = { exports: {} };
   const anchors = [];
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, body: { appendChild() {} }, createElement: () => ({ click() { anchors.push(this.download); }, remove() {} }) };
@@ -268,6 +269,54 @@ test('actual batch result page keeps individual exports on recorded speech even 
   assert.ok(record);
   assert.equal(record.holdShortGaps, false);
   assert.equal(record.transcriptionLogId, 23);
+});
+
+test('ZIP omission requires opt-in for the exact saved revision and cancellation opens the affected track', async () => {
+  const files = [{ number: 1, label: '가', count: 2 }];
+  const revision = 'a'.repeat(64);
+  const server = batchServer({ respond: ({ url, body }) => {
+    if (url.endsWith('/archive') && body.acknowledgedRevision !== revision)
+      return Response.json({ code: 'PENDING_TIMING', files, revision }, { status: 409 });
+  } });
+  const prompts = [], visits = [];
+  const page = await hookFixture({ fetchImpl: server.fetchImpl, dependencies: {
+    '../utils/subtitle-review.js': { ...subtitleReview, confirmPendingExport: async (...args) => prompts.push(args) > 1 },
+    'react-router-dom': { useNavigate: () => url => visits.push(url) },
+  } });
+  page.state.addFiles([new File(['synthetic'], 'voice.wav')]); await page.settle();
+  await page.state.stageFiles(); await page.settle(); server.complete(); await page.state.refresh(); await page.settle();
+  await page.state.downloadZip(); await page.settle();
+  assert.deepEqual(visits, ['/result?batch=' + batchId + '&track=' + id(10)]);
+  assert.equal(page.anchors.length, 0);
+  await page.state.downloadZip(); await page.settle();
+  assert.deepEqual(plain(prompts), [[2, 'zip', files], [2, 'zip', files]]);
+  assert.equal(page.anchors.length, 1);
+  assert.deepEqual(server.requests.filter(r => r.url.endsWith('/archive')).map(r => r.body.acknowledgedRevision),
+    [undefined, undefined, revision]);
+});
+
+test('redownload offers review before omission, while TXT includes unconfirmed speech', async () => {
+  const requests = [], prompts = [], visits = [];
+  const segments = [{ start: 1, end: 1, text: '가', scribeTurn: 0 }, { start: 2, end: 3, text: '나' }];
+  const page = await hookFixture({ file: 'client/src/pages/RedownloadPage.jsx', exportName: 'default', dependencies: {
+    '../components/BatchTranscriptionPanel.jsx': { BatchArchiveList: () => null },
+    '../components/HistoryDateTime.jsx': { default: () => null },
+    '../utils/subtitle-review.js': { ...subtitleReview, confirmPendingExport: async (...args) => prompts.push(args) > 1 },
+    'react-router-dom': { useNavigate: () => (...args) => visits.push(args) },
+  }, fetchImpl: async (url, options) => {
+    if (url.startsWith('/api/auth/usage-logs')) return Response.json({ transcriptionLogs: [{ id: 23, filename: 'fixture.wav' }], transcriptionTotal: 1 });
+    if (url === '/api/auth/transcription/23') return Response.json({ filename: 'fixture.wav', segments });
+    assert.equal(url, '/api/download'); requests.push(JSON.parse(options.body)); return new Response('synthetic subtitle');
+  } });
+  for (const format of ['SRT', 'ASS', 'TXT']) {
+    const button = page.nodes().find(({ type, props }) => type === 'button' && props['aria-label'] === 'fixture.wav ' + format + ' 다운로드');
+    await button.props.onClick(); await page.settle();
+  }
+  assert.deepEqual(plain(visits), [['/result', { state: { transcriptionLogId: 23 } }]]);
+  assert.deepEqual(prompts, [[1, 'srt'], [1, 'ass']]);
+  assert.deepEqual(requests.map(r => r.format), ['ass', 'txt']);
+  assert.equal(requests[0].acknowledgedMissingCount, 1);
+  assert.deepEqual(requests[1].segments, segments);
 });
 
 test('actual redownload page carries owned log timing policy and supports legacy ordinary logs', async () => {

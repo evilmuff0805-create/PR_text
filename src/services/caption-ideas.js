@@ -57,7 +57,7 @@ export const CAPTION_IDEA_MODES = Object.freeze({
   },
 });
 
-const DEFAULT_MODEL = 'gpt-5.6-luna';
+const DEFAULT_MODEL = 'gpt-6-luna';
 export const CAPTION_IDEA_PROMPT_VERSION = 'caption-ideas-context-v2-20261018-r4';
 const MAX_IDEA_LENGTH = 28;
 const BLOCKED_MODERATION_CATEGORIES = [
@@ -214,7 +214,7 @@ export function normalizeCaptionIdeaUsage(usage) {
 
 export function estimateCaptionIdeaCostUsd(model, usage) {
   // Same Standard text rates as correction. Unknown overrides have no estimate.
-  if (model !== DEFAULT_MODEL && model !== 'gpt-6-luna') return null;
+  if (model !== DEFAULT_MODEL && model !== 'gpt-5.6-luna') return null;
   return estimateCorrectionCostUsd(model, usage);
 }
 
