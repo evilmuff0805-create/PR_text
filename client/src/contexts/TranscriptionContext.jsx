@@ -102,6 +102,11 @@ export function TranscriptionProvider({ children }) {
 
   const completeTranscription = useCallback((result, operationKey = null) => {
     if (!ownerRef.current) return;
+    // Once delivered, a result belongs to history and the current editor.
+    // Do not clear a different upload started in another tab.
+    if (operationKey && readPendingOperation(localStorage, ownerRef.current)?.operationKey === operationKey) {
+      try { localStorage.removeItem(pendingOperationStorageKey(ownerRef.current)); } catch { /* Still show the finished result. */ }
+    }
     const pending = pendingPremiere.current;
     const upload = !result.diarize && operationKey && pending?.operationKey === operationKey
       && pending.ownerId === ownerRef.current ? pending : null;
@@ -157,10 +162,13 @@ export function TranscriptionProvider({ children }) {
       return;
     }
 
+    // Older clients kept the last completed job indefinitely. Only recover
+    // pending uploads. The editor restores its own draft on /result.
+    try { localStorage.removeItem(pendingOperationStorageKey('completed:' + user.id)); } catch { /* Storage may be disabled. */ }
     setJob((current) => {
       if (current.ownerId === user.id) return current;
 
-      const savedOperation = readPendingOperation(localStorage, user.id) || readPendingOperation(localStorage, 'completed:' + user.id);
+      const savedOperation = readPendingOperation(localStorage, user.id);
       if (savedOperation?.operationKey) return { ...createIdleState(user.id), activeOperationKey: savedOperation.operationKey, status: 'queued', progress: '이전 변환 작업을 확인 중입니다...' };
       const savedJobId = localStorage.getItem(pendingJobStorageKey(user.id));
       if (!savedJobId) return createIdleState(user.id);
@@ -259,9 +267,6 @@ export function TranscriptionProvider({ children }) {
         errors = 0;
         if (data.creditsRemaining !== undefined) updateCredits(data.creditsRemaining);
         if (kind === 'completed') {
-          localStorage.setItem(pendingOperationStorageKey('completed:' + owner), JSON.stringify({ operationKey: key }));
-          localStorage.removeItem(pendingOperationStorageKey(owner));
-          setJob((current) => ({ ...current, activeOperationKey: null }));
           completeTranscription(resultFromResponse(data, false), key); return;
         }
         if (kind === 'terminal') {
@@ -301,7 +306,6 @@ export function TranscriptionProvider({ children }) {
     if (!user?.id || BUSY_STATUSES.has(job.status)) return;
     if (readPendingOperation(localStorage, user.id)) return;
     localStorage.removeItem(pendingOperationStorageKey(user.id));
-    localStorage.removeItem(pendingOperationStorageKey('completed:' + user.id));
     pendingPremiere.current = null;
     setJob(createIdleState(user.id)); setNotice(null);
   }, [user?.id, job.status]);
@@ -352,7 +356,6 @@ export function TranscriptionProvider({ children }) {
     try {
       if (diarize) pendingPremiere.current = null;
       if (!diarize) {
-        localStorage.removeItem(pendingOperationStorageKey('completed:' + owner));
         operationKey = pendingBeforeSubmit?.operationKey || crypto.randomUUID();
         pendingPremiere.current = bindPremiereUpload(pendingPremiere.current, {
           ownerId: owner, operationKey, retry: Boolean(pendingBeforeSubmit?.operationKey), file, premiere, durationSeconds,
