@@ -4,10 +4,13 @@ import { optimizeLargeWavForUpload } from '../utils/wav-optimization.js';
 import { shouldOptimizeWavUpload } from '../utils/upload-validation.js';
 import { BATCH_TERMINAL_STATUSES, MAX_BATCH_FILES, batchCounts, batchUploadFile, createBatchApi, defaultTrackLabel, isBatchId, pendingBatchKey, readPendingBatch, stageBatchFiles, validateBatchAudio, validateBatchRows, writePendingBatch } from '../utils/batch-transcription.js';
 import { flushStoredBatchDrafts } from '../utils/result-drafts.js';
+import { confirmPendingExport } from '../utils/subtitle-review.js';
+import { useNavigate } from 'react-router-dom';
 
 const BatchContext = createContext(null);
 
 export function BatchTranscriptionProvider({ children }) {
+  const navigate = useNavigate();
   const { user, getToken, updateCredits } = useAuth();
   const [batch, setBatch] = useState(null);
   const [batches, setBatches] = useState([]);
@@ -244,7 +247,26 @@ export function BatchTranscriptionProvider({ children }) {
       fetchLog: (logId) => api(`/api/auth/transcription/${logId}`),
       saveLog: (logId, segments) => api(`/api/auth/transcription/${logId}/segments`, { method: 'PUT', body: { segments } }) });
     const counts = batchCounts(current);
-    const blob = await api(`/api/transcribe/batches/${id}/archive`, { method: 'POST', body: { allowPartial: counts.completed !== counts.total }, download: true });
+    const body = { allowPartial: counts.completed !== counts.total };
+    let blob;
+    while (ownerRef.current === owner) {
+      try {
+        blob = await api(`/api/transcribe/batches/${id}/archive`, { method: 'POST', body, download: true });
+        break;
+      } catch (err) {
+        if (ownerRef.current !== owner) return;
+        if (!err.pendingFiles || err.revision === body.acknowledgedRevision) throw err;
+        const n = err.pendingFiles.reduce((sum, f) => sum + f.count, 0);
+        const accepted = await confirmPendingExport(n, 'zip', err.pendingFiles);
+        if (ownerRef.current !== owner) return;
+        if (!accepted) {
+          const row = current.items[err.pendingFiles[0].number - 1];
+          navigate(isBatchId(row?.id) ? `/result?batch=${id}&track=${row.id}` : `/transcribe?mode=batch&batch=${id}`);
+          return;
+        }
+        body.acknowledgedRevision = err.revision;
+      }
+    }
     if (ownerRef.current !== owner) return;
     const url = URL.createObjectURL(blob), anchor = document.createElement('a'); anchor.href = url; anchor.download = `person-subtitles-${id.slice(0, 8)}.zip`;
     document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);

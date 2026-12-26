@@ -6,6 +6,7 @@ import { transformWithEsbuild } from 'vite';
 import * as review from '../client/src/utils/subtitle-review.js';
 import * as drafts from '../client/src/utils/result-drafts.js';
 import * as ideas from '../client/src/utils/caption-ideas.js';
+import * as waveform from '../client/src/utils/local-waveform.js';
 import { formatSegmentTime } from '../client/src/utils/format-segment-time.js';
 import { generateASS, generateSRT } from '../src/services/subtitle.js';
 
@@ -104,9 +105,10 @@ test('acknowledged single caches supersede only their exact source anchor and ne
   assert.equal(drafts.cacheSavedResult(quota, 'owner', 101, newer, newer.segments, drafts.resultSnapshotSignature(newer)), null);
 });
 
-let compiled;
+let compiled, compiledTimingReview;
 async function fixture({ segments = [candidateSegment()], store = storage(), owner = 'owner', logId = 101, holdShortGaps = true, single = false, incoming = true, serverVerified = false, wrapper = false, language = 'ko', diarize = false, saveError = null } = {}) {
   compiled ||= (await transformWithEsbuild(await readFile(new URL('../client/src/pages/ResultPage.jsx', import.meta.url), 'utf8'), 'ResultPage.jsx', { loader: 'jsx', format: 'cjs', jsx: 'automatic' })).code;
+  compiledTimingReview ||= (await transformWithEsbuild(await readFile(new URL('../client/src/components/MissingTimingReview.jsx', import.meta.url), 'utf8'), 'MissingTimingReview.jsx', { loader: 'jsx', format: 'cjs', jsx: 'automatic' })).code;
   const editorHooks = [], wrapperHooks = [], effects = [], timers = new Map(), requests = [], urls = [], revoked = [], mediaByUrl = new Map(), navigations = [], editorKeys = [];
   let hooks = editorHooks, cursor = 0, dirty = true, tree, nextTimer = 0, nextUrl = 0, flush, routeState = null, editorKey;
   let auth = { user: { id: owner }, token: 'synthetic-token' };
@@ -120,18 +122,27 @@ async function fixture({ segments = [candidateSegment()], store = storage(), own
     useEffect(fn, deps) { const n = cursor++, target = hooks; if (!same(target[n]?.deps, deps)) { const old = target[n]; target[n] = { deps }; effects.push(() => { old?.cleanup?.(); target[n].cleanup = fn(); }); } },
   };
   const element = (type, props, key) => ({ type, props: props || {}, key });
+  const navigate = (...args) => { navigations.push(args); if (wrapper && args[1]?.replace) { routeState = args[1].state; dirty = true; } };
   const deps = { react, 'react/jsx-runtime': { jsx: element, jsxs: element, Fragment: 'Fragment' },
-    'react-router-dom': { useLocation: () => ({ state: routeState, pathname: '/result' }), useNavigate: () => (...args) => { navigations.push(args); if (wrapper && args[1]?.replace) { routeState = args[1].state; dirty = true; } } },
+    'react-router-dom': { useLocation: () => ({ state: routeState, pathname: '/result' }), useNavigate: () => navigate },
     '../contexts/AuthContext.jsx': { useAuth: () => auth }, '../utils/result-drafts.js': drafts,
     '../utils/caption-ideas.js': ideas, '../utils/subtitle-review.js': review, '../utils/format-segment-time.js': { formatSegmentTime } };
   const timer = (kind, fn, ms) => { const id = ++nextTimer; timers.set(id, { kind, fn, ms }); return id; };
+  const windowMock = { setInterval: (fn, ms) => timer('interval', fn, ms), clearInterval: (id) => timers.delete(id), requestAnimationFrame: (fn) => timer('frame', fn, 0) };
+  const documentMock = { body: { style: {}, appendChild() {} }, createElement: () => ({ click() {}, remove() {} }) };
+  const timingModule = { exports: {} };
+  const timingDeps = { react, 'react/jsx-runtime': deps['react/jsx-runtime'], '../utils/format-segment-time.js': { formatSegmentTime },
+    '../utils/subtitle-review.js': review, '../utils/local-waveform.js': waveform, './missing-timing-review.css': {} };
+  runInNewContext(compiledTimingReview, { module: timingModule, exports: timingModule.exports, window: windowMock, document: documentMock,
+    require: name => { assert.ok(timingDeps[name], name); return timingDeps[name]; } });
+  deps['../components/MissingTimingReview.jsx'] = timingModule.exports;
   const module = { exports: {} };
   runInNewContext(compiled, { module, exports: module.exports, require: (name) => { assert.ok(deps[name], name); return deps[name]; }, sessionStorage: store,
     AbortController, Blob, File, crypto: { randomUUID: () => 'synthetic-request' },
-    window: { setInterval: (fn, ms) => timer('interval', fn, ms), clearInterval: (id) => timers.delete(id), requestAnimationFrame: (fn) => timer('frame', fn, 0) },
+    window: windowMock,
     setTimeout: (fn, ms) => timer('timeout', fn, ms), clearTimeout: (id) => timers.delete(id),
     URL: { createObjectURL: (value) => { const url = `blob:synthetic-${++nextUrl}`; urls.push({ url, value }); return url; }, revokeObjectURL: (url) => revoked.push(url) },
-    document: { body: { appendChild() {} }, createElement: () => ({ click() {}, remove() {} }) },
+    document: documentMock,
     alert() {}, fetch: async (url, options = {}) => {
       const row = { url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : undefined }; requests.push(row);
       if (url === '/api/download') return new Response('synthetic download');
@@ -705,4 +716,115 @@ test('polished-text restoration reuses an exact fixed original or invalidates th
     assert.equal(saved.fixedCuePlan !== undefined, matching);
     assert.equal(saved.subtitleReview.correctionStatus, matching ? 'restored' : undefined);
   }
+});
+
+const missingPoint = (start, text, turn) => ({ start, end: start, text, scribeTurn: turn, scribeTimingMissing: true });
+async function connectReviewSource(page) {
+  page.byId('review-source-audio').props.onChange({ target: { files: [new File(['synthetic local audio'], 'source.wav')], value: 'source.wav' } });
+  await page.settle();
+  const audio = page.nodes().find(node => node.type === 'audio');
+  const media = page.mediaByUrl.get(audio.props.src);
+  audio.props.onLoadedMetadata({ currentTarget: media }); await page.settle();
+  return media;
+}
+async function openTimingReview(page, index) {
+  page.byId(`missing-timing-review-${index}`).props.onClick({ currentTarget: { focus() {} } }); await page.settle();
+}
+const setBatchTime = (page, index, start, end) => {
+  if (start !== undefined) page.byId(`timing-batch-start-${index}`).props.onChange({ target: { value: start } });
+  if (end !== undefined) page.byId(`timing-batch-end-${index}`).props.onChange({ target: { value: end } });
+};
+
+test('actual missing-timing modal batches same-start rows and neighbor edits, saves atomically and advances to the next problem', async () => {
+  const source = [{ start: 0, end: 1, text: '앞 합성 대사', timingSource: 'word' }, missingPoint(1, '첫 합성 대사', 1), missingPoint(1, '다음 합성 대사', 2),
+    { start: 1.4, end: 2, text: '뒤 합성 대사' }, missingPoint(3, '남은 합성 대사', 3), { start: 3.5, end: 4, text: '마지막 합성 대사' }];
+  const page = await fixture({ segments: source }); await connectReviewSource(page); await openTimingReview(page, 1);
+  assert.ok(page.byId('missing-timing-review'));
+  assert.equal(page.byId('timing-batch-end-1').props.value, '1.000');
+  assert.equal(page.byId('timing-batch-end-2').props.value, '1.000');
+  setBatchTime(page, 1, '1.000', '1.200'); setBatchTime(page, 2, '1.200', '1.500'); await page.settle();
+  await page.byId('timing-batch-apply').props.onClick(); await page.settle();
+  assert.match(page.text(page.byId('timing-batch-error')), /침범/);
+  assert.equal(page.requests.length, 0);
+  setBatchTime(page, 3, '1.500', '2.000'); await page.settle();
+  await page.byId('timing-batch-apply').props.onClick(); await page.settle();
+  const saved = page.requests.find(request => request.method === 'PUT').body.segments;
+  assert.deepEqual(saved.map(row => [row.start, row.end]), [[0, 1], [1, 1.2], [1.2, 1.5], [1.5, 2], [3, 3], [3.5, 4]]);
+  assert.deepEqual(saved.map(row => row.text), source.map(row => row.text));
+  assert.deepEqual(saved[0], source[0]);
+  assert.equal(saved[1].subtitleReview.timingConfirmation.status, 'confirmed');
+  assert.equal(saved[2].scribeTurn, source[2].scribeTurn);
+  assert.match(page.text(page.byId('timing-review-title')), /#5/);
+  assert.equal(page.byId('missing-timing-review-1'), undefined);
+  assert.ok(page.byId('missing-timing-review-4'));
+  await page.byId('missing-timing-undo').props.onClick(); await page.settle();
+  assert.equal(page.requests.filter(request => request.method === 'PUT').length, 2);
+  const restored = page.requests.filter(request => request.method === 'PUT').at(-1).body.segments;
+  assert.deepEqual(restored.map(row => [row.start, row.end]), source.map(row => [row.start, row.end]));
+  assert.equal(restored[1].subtitleReview.timingConfirmation, undefined);
+  assert.ok(page.byId('missing-timing-review-1'));
+  page.unmount();
+});
+
+test('actual modal loops the exact three-second context locally, stops cleanly and nudges thirty 29.97fps frames without drift', async () => {
+  const source = [missingPoint(4, '합성 문구', 1)], page = await fixture({ segments: source });
+  const media = await connectReviewSource(page); await openTimingReview(page, 0);
+  assert.equal(media.currentTime, 1);
+  page.byId('timing-batch-loop-0').props.onClick(); await page.settle();
+  media.currentTime = 7.01; page.tickIntervals(); assert.equal(media.currentTime, 1); assert.equal(media.paused, false);
+  page.byId('timing-review-stop').props.onClick(); await page.settle();
+  media.currentTime = 7.2; page.tickIntervals(); assert.equal(media.currentTime, 7.2); assert.equal(media.paused, true);
+  for (let count = 0; count < 30; count++) {
+    page.nodes().find(node => node.props['aria-label'] === '#1 끝 1프레임 뒤로').props.onClick(); await page.settle();
+  }
+  assert.equal(page.byId('timing-batch-end-0').props.value, '5.001');
+  page.byId('timing-batch-reset').props.onClick(); await page.settle();
+  assert.equal(page.byId('timing-batch-end-0').props.value, '4.000');
+  assert.equal(page.requests.length, 0);
+  page.byId('timing-review-close').props.onClick(); await page.settle();
+  assert.equal(page.byId('timing-review-title'), undefined); assert.equal(media.paused, true);
+  page.unmount();
+});
+
+test('manual missing-timing repairs restore their original point after a saved owned reload without losing other state', async () => {
+  const source = [missingPoint(1, '반복 반복 합성 문구', 1), { start: 3, end: 4, text: '다른 합성 문구' }], store = storage();
+  const page = await fixture({ segments: source, store, single: true }); await connectReviewSource(page); await openTimingReview(page, 0);
+  setBatchTime(page, 0, '1.000', '1.800'); await page.settle(); await page.byId('timing-batch-apply').props.onClick(); await page.settle();
+  assert.equal(page.byId('timing-review-title'), undefined);
+  page.unmount();
+  const reopened = await fixture({ segments: source, store, single: true, incoming: false }); await connectReviewSource(reopened);
+  assert.equal(reopened.byId('missing-timing-review-0'), undefined);
+  reopened.byId('timing-review-restored-0').props.onClick({ currentTarget: { focus() {} } }); await reopened.settle();
+  await reopened.byId('timing-batch-restore-original').props.onClick(); await reopened.settle();
+  assert.ok(reopened.byId('missing-timing-review-0'));
+  const restored = reopened.requests.find(request => request.method === 'PUT').body.segments;
+  assert.deepEqual(restored.map(row => [row.start, row.end, row.text]), source.map(row => [row.start, row.end, row.text]));
+  reopened.unmount();
+  const again = await fixture({ segments: source, store, single: true, incoming: false });
+  assert.ok(again.byId('missing-timing-review-0')); again.unmount();
+});
+
+test('missing-timing modal requires current local media and a matching full-text draft before changing any row', async () => {
+  const source = [missingPoint(1, '첫 합성 문구', 1)], page = await fixture({ segments: source });
+  await openTimingReview(page, 0);
+  assert.equal(page.byId('timing-batch-apply').props.disabled, true);
+  setBatchTime(page, 0, '1.000', '1.500'); await page.settle();
+  await page.byId('timing-batch-apply').props.onClick(); await page.settle(); assert.equal(page.requests.length, 0);
+  page.byId('timing-review-close').props.onClick(); await page.settle(); await connectReviewSource(page);
+  page.byId('full-transcript').props.onChange({ target: { value: '첫 합성 문구\n추가 합성 줄' } }); await page.settle();
+  await openTimingReview(page, 0); assert.equal(page.byId('timing-batch-apply').props.disabled, true);
+  await page.byId('timing-batch-apply').props.onClick(); await page.settle(); assert.equal(page.requests.length, 0);
+  page.unmount();
+});
+
+test('a rejected missing-timing save retains repaired rows and offers an explicit retry without advancing', async () => {
+  const page = await fixture({ segments: [missingPoint(1, '첫 합성 문구', 1)], saveError: '합성 저장 실패' });
+  await connectReviewSource(page); await openTimingReview(page, 0); setBatchTime(page, 0, '1.000', '1.500'); await page.settle();
+  await page.byId('timing-batch-apply').props.onClick(); await page.settle();
+  assert.ok(page.byId('timing-review-title'));
+  assert.equal(page.byId('timing-batch-end-0').props.value, '1.500');
+  assert.match(page.text(page.byId('timing-batch-error')), /합성 저장 실패/);
+  assert.ok(page.byId('timing-review-retry-save'));
+  assert.equal(page.requests.length, 1);
+  page.unmount();
 });

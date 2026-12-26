@@ -1,6 +1,7 @@
 import { generateSRT } from './subtitle.js';
 import { validateSubtitleSegments } from './subtitle-payload.js';
 import { isLocallyExcluded } from './subtitle-review.js';
+import { pendingTimingCount } from './pending-timing.js';
 
 const MAX_BATCH_FILES = 5;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
@@ -112,6 +113,7 @@ export function createBatchSrtArchive({ items, allowPartial = false } = {}) {
 
   const entries = [];
   const statuses = [];
+  const pendingFiles = [];
   let includedSrtCount = 0;
   for (const [index, item] of items.entries()) {
     const label = displayLabel(item.label, index);
@@ -120,17 +122,22 @@ export function createBatchSrtArchive({ items, allowPartial = false } = {}) {
       const error = validateSubtitleSegments(item.segments, { allowEmpty: true });
       if (error) throw archiveError(`${index + 1}번 자막: ${error}`, 'INVALID_BATCH_SUBTITLES');
       const content = generateSRT(item.segments, null, { holdShortGaps: false });
+      const missing = pendingTimingCount(item.segments);
       if (!content) {
         const emptiedByExclusion = item.segments.some(isLocallyExcluded)
           && generateSRT(item.segments, null, { holdShortGaps: false, ignoreLocalExclusions: true }) !== '';
         status = emptiedByExclusion
           ? '제외 후 남은 자막 없음 · 제외 복원 가능 (SRT 제외)'
-          : '인식된 대사 없음 · 검토 필요 (SRT 제외)';
+          : missing ? '시간이 확정된 대사 없음 (SRT 제외)' : '인식된 대사 없음 · 검토 필요 (SRT 제외)';
       }
       else {
         // Separate-person files retain their own speech ends and cross-track sync.
         entries.push({ name: batchSrtFilename(label, index), content });
         includedSrtCount++;
+      }
+      if (missing) {
+        pendingFiles.push({ number: index + 1, label, count: missing });
+        status += ` · 시간 미확정 대사 ${missing}개 제외 (편집기에서 시간 지정 후 다시 다운로드)`;
       }
     }
     statuses.push(`${String(index + 1).padStart(2, '0')}. ${label}: ${status}`);
@@ -158,5 +165,5 @@ export function createBatchSrtArchive({ items, allowPartial = false } = {}) {
       '',
     ].join('\r\n'),
   });
-  return { buffer: createZip(entries), completedCount, includedSrtCount, entries: entries.map(entry => entry.name), filename: 'person-subtitles.zip' };
+  return { buffer: createZip(entries), completedCount, includedSrtCount, pendingFiles, entries: entries.map(entry => entry.name), filename: 'person-subtitles.zip' };
 }

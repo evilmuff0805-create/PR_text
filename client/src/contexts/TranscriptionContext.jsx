@@ -66,7 +66,7 @@ function resultFromResponse(data, diarize) {
     ...(data.grammarPolish || {}),
     applied: polishRows.filter((segment) => segment.grammarPolish.status === 'applied').length,
     unavailable: (data.grammarPolish?.unavailable === true) || polishRows.some((segment) => ['timeout', 'api_error', 'invalid_response', 'timeline_fallback', 'verifier_unavailable', 'meaning_or_timing_rejected', 'unsafe_candidate'].includes(segment.grammarPolish.status)),
-    limited: polishRows.some((segment) => segment.grammarPolish.status === 'limit'),
+    limited: data.grammarPolish?.limited === true || polishRows.some((segment) => segment.grammarPolish.status === 'limit'),
   } : data.grammarPolish || (data.polishMode === 'grammar' ? { applied: 0, unavailable: false } : null);
   return {
     text: data.text,

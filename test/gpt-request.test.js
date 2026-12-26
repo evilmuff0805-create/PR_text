@@ -281,3 +281,13 @@ test('context examples preserve each line and distinguish explicit mailing from 
   assert.match(systemPrompt, /문맥이 애매하면 원문을 그대로 두세요/);
   assert.equal(request.messages[1].content, input);
 });
+
+test('Scribe verification can isolate invalid votes only when response positions are intact', async t => {
+  const groups = [['테스트 문장 하나'], ['두 번째 테스트 문장']];
+  let accepted = [true, null];
+  t.mock.method(OpenAI.prototype, 'post', async () => sdkResponse(JSON.stringify({ accepted })));
+  await assert.rejects(verifyKoreanSentenceLines(groups, groups), { code: 'INVALID_GRAMMAR_RESPONSE' });
+  assert.deepEqual((await verifyKoreanSentenceLines(groups, groups, { allowInvalidSlots: true })).accepted, accepted);
+  accepted = [true];
+  await assert.rejects(verifyKoreanSentenceLines(groups, groups, { allowInvalidSlots: true }), { code: 'INVALID_GRAMMAR_RESPONSE' });
+});

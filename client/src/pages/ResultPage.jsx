@@ -9,8 +9,10 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { formatSegmentTime } from '../utils/format-segment-time.js';
+import MissingTimingReview from '../components/MissingTimingReview.jsx';
+import { isScribeTimingMissing, isScribeTimingRepair, scribeTimingReason, confirmPendingExport, orderedTimingRows, scribeDisplayReview, getFixedSpeakerTimingConflict } from '../utils/subtitle-review.js';
 import { cacheSavedResult, isTranscriptionLogId, lastResultKey, readResultDraft, resolveSavedResult, resultSnapshotSignature, writeResultDraft } from '../utils/result-drafts.js';
-import { confirmSubtitleCandidate, confirmSubtitleTiming, editSubtitleText, findRememberedSubtitle, formatSubtitleTimeInput, getBoundFixedCuePlan, getBoundLocalExclusion, getBoundLocalStartEvidence, getSubtitleCorrectionStatus, getSubtitleReviewIssues, getSubtitleTimingCandidate, getSubtitleTimingConfirmation, isLocallyExcluded, normalizeReviewMemory, normalizeSubtitleReview, parseSubtitleTimeInput, rememberSubtitleCandidate, restoreFixedCuePlan, setLocalStartEvidenceStatus, setSubtitleExclusion, subtitleEditSignature, subtitleReviewIssueLabel, validateSubtitleCandidate, validateSubtitleTiming } from '../utils/subtitle-review.js';
+import { confirmSubtitleCandidate, confirmSubtitleTiming, editSubtitleText, findRememberedSubtitle, formatSubtitleTimeInput, getBoundFixedCuePlan, getBoundLocalExclusion, getBoundLocalStartEvidence, getSubtitleCorrectionStatus, getSubtitleReviewIssues, getSubtitleTimingCandidate, getSubtitleTimingConfirmation, isLocallyExcluded, normalizeReviewMemory, normalizeSubtitleReview, parseSubtitleTimeInput, rememberSubtitleCandidate, restoreFixedCuePlan, setLocalStartEvidenceStatus, setSubtitleExclusion, subtitleEditSignature, subtitleReviewIssueLabel, validateSubtitleCandidate, validateSubtitleTiming, validateSubtitleTimingBatch } from '../utils/subtitle-review.js';
 import {
   buildSceneContext,
   createCaptionRequestTracker,
@@ -46,8 +48,9 @@ function joinSegmentLines(segments) {
   return segments.map((segment) => segment.text).join('\n');
 }
 
-function hasIncludedDialogue(segments, exclusionEnabled) {
-  return segments.some((segment) => segment.text?.replace(/\./g, '').trim() && segment.end > segment.start
+function hasIncludedDialogue(segments, exclusionEnabled, includePoints = false) {
+  return segments.some((segment) => segment.text?.replace(/\./g, '').trim()
+    && (segment.end > segment.start || (includePoints && isScribeTimingMissing(segment)))
     && (!exclusionEnabled || !isLocallyExcluded(segment)));
 }
 
@@ -216,6 +219,7 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
   onPlayReviewRange,
   timingEnabled,
   displayHoldEnabled,
+  timingBlockedReason,
   pendingTiming,
   timingError,
   onTimingChange,
@@ -242,6 +246,7 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
   const boundExclusion = exclusionEnabled ? getBoundLocalExclusion(segment) : undefined;
   const excluded = exclusionEnabled && isLocallyExcluded(segment);
   const localStart = timingEnabled ? getBoundLocalStartEvidence(segment) : undefined;
+  const timingMissing = isScribeTimingMissing(segment);
   return (
     <article className={`result-segment-row${excluded ? ' result-segment-row--excluded' : ''}`} id={`subtitle-segment-${index}`}>
       <div className="result-segment-meta">
@@ -249,6 +254,12 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
         <span className="result-segment-time">
           {formatSegmentTime(segment.start)} - {formatSegmentTime(segment.end)}
         </span>
+        {segment.scribeRepair?.version === 1 && segment.timingSource !== 'manual' &&
+          <span className="subtitle-review__exclusion-label">{segment.scribeRepair.kind === 'point-alignment' ? '파형 기반 표시 구간'
+            : segment.scribeRepair.kind === 'point-display' && segment.scribeRepair.displayOnly === true
+            ? '연속 발화 · 표시용 종료 시각' : segment.scribeRepair.kind === 'join'
+            ? '같은 말차례 연결' : segment.scribeRepair.kind === 'point-prefix' ? '앞말 복구' : '발화 끝 보정'}</span>}
+        {timingMissing && <span className="subtitle-review__exclusion-label">시간 미확정 · SRT·ASS 제외</span>}
         {excluded && <span className="subtitle-review__exclusion-label">{boundExclusion.status === 'automatic' ? '무음 근거로 자동 제외' : '사용자가 제외'}</span>}
         {segment.speaker !== undefined && (
           <span className="result-segment-speaker" style={{ color: speakerColor }}>
@@ -275,6 +286,11 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
         <div className="subtitle-review__body">
           <p className="subtitle-review__status">{review?.textStatus === 'confirmed' ? '문구 확인됨 · 발화 싱크 미확인' : '문구·발화 싱크 미확인'}</p>
           <p>{formatSegmentTime(segment.start)} - {formatSegmentTime(segment.end)} · {Number.isFinite(duration) && duration > 0 ? `${duration.toFixed(3)}초` : '시간 확인 필요'} · {Array.from(segment.text || '').length}자</p>
+          {timingMissing && <p className="subtitle-review__error" role="status">{timingBlockedReason || '시간 미확정 대사입니다. SRT·ASS에서 제외됩니다. 원음을 확인하고 발화 시작·끝을 지정해 주세요.'}</p>}
+          {timingMissing && scribeTimingReason(segment) && <p className="subtitle-review__hint">{scribeTimingReason(segment)}</p>}
+          {segment.scribeRepair?.kind === 'point-alignment' && segment.timingSource !== 'manual' &&
+            <p className="subtitle-review__hint">원래 길이가 0초였던 대사입니다. 파형을 근거로 표시 구간을 정했습니다. 음성의 정확한 끝은 원음을 듣고 확인해 주세요.</p>}
+          {segment.scribeRepair?.kind === 'point-display' && segment.scribeRepair.displayOnly === true && segment.timingSource !== 'manual' && <p className="subtitle-review__hint">연속된 같은 말차례의 다음 발화 시작을 표시용 끝으로 사용했습니다. 독립적인 음성 종료 추정이나 수동 시간 확인을 뜻하지 않습니다.</p>}
           {issues.length > 0 && <ul>{issues.map((issue, issueIndex) => <li key={`${issue.code}-${issueIndex}`}>{subtitleReviewIssueLabel(issue)}</li>)}</ul>}
           <p className="subtitle-review__hint">표시는 원본 확인을 돕는 기준입니다. 짧은 구간만으로 인식 오류나 실제 발화 시간을 단정하지 않습니다.</p>
           <button type="button" className="button button--secondary" disabled={!audioAvailable} onClick={() => onPlayReviewRange(index, segment, reviewSession)}>앞뒤 포함 듣기</button>
@@ -326,7 +342,7 @@ const SegmentEditorRow = memo(function SegmentEditorRow({
             </div>}
             {displayHoldEnabled && <p className="subtitle-review__hint">발화 끝과 표시 끝은 다를 수 있습니다. 일반 단일 SRT·ASS는 발화 뒤 간격이 1초 이내면 다음 자막까지 표시합니다. 마지막 자막과 1초 초과 간격은 늘리지 않습니다.</p>}
             {timingCandidate && <div className="subtitle-review__timing-candidate">
-              <p className="subtitle-review__status">오디오 재측정 시간 후보 · {timingCandidate.status === 'consistent_estimate' ? '반복 측정 추정' : '미확인'}</p>
+              <p className="subtitle-review__status">{timingCandidate.local ? '로컬 음성 분석 후보' : '오디오 재측정 시간 후보'} · {timingCandidate.status === 'consistent_estimate' ? '반복 측정 추정' : '미확인'}</p>
               <p>후보 발화 시작 {formatSegmentTime(timingCandidate.start)} · 발화 끝 {formatSegmentTime(timingCandidate.end)}</p>
               <p className="subtitle-review__hint">현재 문구와 원래 범위가 일치하는 후보입니다. 실제 음소 경계의 정답은 아닙니다. 불러오기만으로 현재 시간은 바뀌지 않습니다.</p>
               <button type="button" className="button button--secondary" onClick={() => onUseTimingCandidate(index, segment, reviewSession)}>시간 후보 불러오기</button>
@@ -571,6 +587,10 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   ), [segments]);
   const timingEnabled = !diarize && segments.every((segment) => segment.speaker === undefined || segment.speaker === null || segment.speaker === '');
   const exclusionEnabled = timingEnabled;
+  const missingTimingRows = useMemo(() => orderedTimingRows(editedSegments), [editedSegments]);
+  const displayReview = useMemo(() => scribeDisplayReview(editedSegments, timingEnabled && holdShortGaps !== false),
+    [editedSegments, timingEnabled, holdShortGaps]);
+  const displayAdjustmentCount = displayReview.filter(item => item.kind === 'pair' || item.kind === 'tail').length;
   const localExclusionSummary = useMemo(() => {
     const summary = { automatic: 0, user: 0, restored: 0, review: 0, groups: [], rows: [], startAutomatic: 0, startRestored: 0, startUnavailable: 0, unavailableReasons: [] };
     if (!exclusionEnabled) return summary;
@@ -663,7 +683,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
     if (!file || !reviewMountedRef.current) return;
     releaseSourceAudio();
     try {
-      const next = { scope: reviewScopeRef.current, url: URL.createObjectURL(file), name: file.name, ready: false };
+      const next = { scope: reviewScopeRef.current, url: URL.createObjectURL(file), file, name: file.name, ready: false };
       sourceAudioRef.current = next; setSourceAudio(next);
     } catch { setSourceAudioError('원본 파일을 연결하지 못했습니다. 다시 선택해 주세요.'); }
   }, [releaseSourceAudio]);
@@ -671,21 +691,29 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   const checkRangeEnd = useCallback(() => {
     const range = sourceRangeRef.current, media = sourceAudioElementRef.current;
     if (!range || !media) return;
-    if (!isCurrentSource(range) || media.currentTime >= range.end) { media.pause(); stopRangeTimer(); }
+    if (!isCurrentSource(range)) { media.pause(); stopRangeTimer(); return; }
+    if (media.currentTime >= range.end) {
+      if (range.loop && range.end > range.start) {
+        media.currentTime = range.start;
+        if (media.paused) media.play().catch(() => { stopRangeTimer(); setSourceAudioError('반복 재생하지 못했습니다. 다시 눌러 주세요.'); });
+      } else { media.pause(); stopRangeTimer(); }
+    }
   }, [isCurrentSource, stopRangeTimer]);
   const playReviewRange = useCallback(async (index, expectedSegment, session, requestedRange = null) => {
     if (!reviewMountedRef.current || reviewSessionRef.current !== session) return;
     const source = sourceAudioRef.current, media = sourceAudioElementRef.current;
     if (!isCurrentSource(source) || !source.ready || !media || editedSegmentsRef.current[index] !== expectedSegment) return;
     const { start, end } = requestedRange || expectedSegment;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > media.duration + 0.001) {
+    const missingTimingPoint = isScribeTimingMissing(expectedSegment) && start === end;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || (end === start && !missingTimingPoint) || end > media.duration + 0.001) {
       setSourceAudioError('연결한 파일의 길이와 이 구간 시간을 확인해 주세요.'); return;
     }
     const ticket = ++playRequestRef.current;
     stopRangeTimer(); media.pause(); setSourceAudioError('');
     try {
-      media.currentTime = Math.max(0, start - 0.5);
-      sourceRangeRef.current = { ...source, start: media.currentTime, end: Math.min(media.duration, end + 0.5) };
+      const padding = requestedRange?.paddingSeconds === 3 ? 3 : .5;
+      media.currentTime = Math.max(0, start - padding);
+      sourceRangeRef.current = { ...source, start: media.currentTime, end: Math.min(media.duration, end + padding), loop: requestedRange?.loop === true };
       sourceStopTimerRef.current = window.setInterval(checkRangeEnd, 50);
       await media.play();
       if (ticket !== playRequestRef.current || !isCurrentSource(source)) media.pause();
@@ -693,6 +721,9 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
       if (ticket === playRequestRef.current && isCurrentSource(source)) { stopRangeTimer(); setSourceAudioError('재생하지 못했습니다. 원본 플레이어에서 파일 상태를 확인해 주세요.'); }
     }
   }, [checkRangeEnd, isCurrentSource, stopRangeTimer]);
+  const stopReviewPlayback = useCallback(() => {
+    playRequestRef.current++; stopRangeTimer(); sourceAudioElementRef.current?.pause();
+  }, [stopRangeTimer]);
   const changeReviewCandidate = useCallback((index, base, update, session) => {
     if (!reviewMountedRef.current || reviewSessionRef.current !== session || editedSegmentsRef.current[index] !== base) return;
     const scope = reviewScopeRef.current;
@@ -746,7 +777,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   }, [changeTiming]);
   const confirmTiming = useCallback((index, base, startInput, endInput, session) => {
     if (!reviewMountedRef.current || reviewSessionRef.current !== session || editedSegmentsRef.current[index] !== base
-      || lineCountMismatchRef.current || !timingEnabled) return;
+      || lineCountMismatchRef.current || (!timingEnabled && !isScribeTimingRepair(base))) return;
     const pending = pendingTimingsRef.current[index];
     const current = pending?.base === base && pending.session === session ? pending : {
       startInput: formatSubtitleTimeInput(base.start, { isStart: true }), endInput: formatSubtitleTimeInput(base.end),
@@ -865,6 +896,52 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
       try { await request; } finally { if (saveRequestRef.current === request) saveRequestRef.current = null; }
     }
   }, [transcriptionLogId, token, user?.id, navigate]);
+
+  const applyTimingReviewBatch = useCallback(async (entries, session) => {
+    if (!reviewMountedRef.current || reviewSessionRef.current !== session || lineCountMismatchRef.current) {
+      return { error: '현재 결과와 전체 텍스트의 줄 수를 확인한 뒤 다시 열어 주세요.' };
+    }
+    const source = sourceAudioRef.current, media = sourceAudioElementRef.current;
+    if (!isCurrentSource(source) || !source.ready || !media || !Number.isFinite(media.duration) || media.duration <= 0) {
+      return { error: '이 변환의 원본을 연결해 재생 길이를 확인한 뒤 적용해 주세요.' };
+    }
+    if (entries.some(entry => !timingEnabled && !isScribeTimingRepair(editedSegmentsRef.current[entry.index]))) {
+      return { error: '이 화자 구간은 미확정 시간 복구 대상이 아닙니다.' };
+    }
+    const validation = validateSubtitleTimingBatch(editedSegmentsRef.current, entries, { durationSeconds: media.duration });
+    if (validation.error) return { error: validation.error };
+    const updates = new Map(entries.map(entry => [entry.index, entry]));
+    const next = editedSegmentsRef.current.map((segment, index) => {
+      const entry = updates.get(index);
+      return entry ? confirmSubtitleTiming(segment, entry.start, entry.end) : segment;
+    });
+    const undo = { session, entries: entries.map(entry => ({ index: entry.index, original: entry.base, applied: next[entry.index] })) };
+    stopReviewPlayback(); editedSegmentsRef.current = next; setEditedSegments(next); setFullTextDraft(joinSegmentLines(next));
+    try { await flushEdits(); return { segments: next, undo }; }
+    catch (failure) { return { error: failure.message, applied: true, segments: next, undo }; }
+  }, [flushEdits, isCurrentSource, stopReviewPlayback, timingEnabled]);
+
+  const restoreTimingReviewBatch = useCallback(async (undo, session) => {
+    if (!reviewMountedRef.current || reviewSessionRef.current !== session || undo.session !== session || lineCountMismatchRef.current
+      || undo.entries.some(entry => editedSegmentsRef.current[entry.index] !== entry.applied)) {
+      return { error: '적용 뒤 자막이 바뀌었습니다. 현재 시간을 다시 검토해 주세요.' };
+    }
+    const entries = undo.entries.map(entry => ({ index: entry.index, base: entry.applied, start: entry.original.start, end: entry.original.end }));
+    const validation = validateSubtitleTimingBatch(editedSegmentsRef.current, entries, { restore: true, durationSeconds: sourceAudioRef.current?.duration });
+    if (validation.error) return { error: validation.error };
+    const updates = new Map(undo.entries.map(entry => {
+      const originalTiming = normalizeSubtitleReview(entry.applied.subtitleReview, entry.applied.text)?.originalTiming;
+      const restored = entry.original.timingSource === 'manual' ? entry.original : {
+        ...entry.original, timingSource: 'manual', subtitleReview: { version: 1, issues: [],
+          ...normalizeSubtitleReview(entry.original.subtitleReview, entry.original.text), originalTiming },
+      };
+      return [entry.index, restored];
+    }));
+    const next = editedSegmentsRef.current.map((segment, index) => updates.get(index) || segment);
+    stopReviewPlayback(); editedSegmentsRef.current = next; setEditedSegments(next); setFullTextDraft(joinSegmentLines(next));
+    try { await flushEdits(); return { segments: next }; }
+    catch (failure) { return { error: failure.message, applied: true, segments: next }; }
+  }, [flushEdits, stopReviewPlayback]);
 
   useEffect(() => {
     if (!transcriptionLogId || !token || !editedSegments.length) return;
@@ -1046,6 +1123,21 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
     return 'flex-end';
   }
 
+  const switchDisplay = (item, keepSeparate) => {
+    const current = editedSegmentsRef.current;
+    if (!reviewMountedRef.current || reviewSessionRef.current !== reviewSession || lineCountMismatchRef.current
+      || current !== editedSegments || (item && current[item.index] !== item.row)) return;
+    const targets = new Set((item ? [item] : displayReview).filter(entry => entry.kind !== 'short').map(entry => entry.index));
+    const next = current.map((row, i) => {
+      if (!targets.has(i)) return row;
+      if (keepSeparate) return { ...row, scribeKeepSeparate: true };
+      const { scribeKeepSeparate, ...rest } = row;
+      return rest;
+    });
+    editedSegmentsRef.current = next;
+    setEditedSegments(next);
+  };
+
   const updateSegmentText = useCallback((index, nextText) => {
     const next = editedSegmentsRef.current.map((segment, segmentIndex) => (
       segmentIndex === index ? editSubtitleText(segment, nextText) : segment
@@ -1104,7 +1196,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
   }
 
   async function handleDownload(format) {
-    if (!hasIncludedDialogue(editedSegmentsRef.current, exclusionEnabled)) return;
+    if (!hasIncludedDialogue(editedSegmentsRef.current, exclusionEnabled, format === 'txt')) return;
     if (format === 'ass') {
       setShowAssPanel(true);
       return;
@@ -1116,10 +1208,18 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
     // 버튼은 비활성화돼 있지만, 어긋난 상태로는 어떤 경로로도 파일이 나가지 않게 막는다.
     if (lineCountMismatch) return;
     const exportSegments = editedSegmentsRef.current;
-    if (!hasIncludedDialogue(exportSegments, exclusionEnabled)) return;
+    if (!hasIncludedDialogue(exportSegments, exclusionEnabled, format === 'txt')) return;
     setDownloading(true);
     try {
+      const pending = format === 'txt' ? 0 : exportSegments.filter(isScribeTimingMissing).length;
+      if (pending && !await confirmPendingExport(pending, format)) {
+        setShowAssPanel(false);
+        document.getElementById('missing-timing-review')?.scrollIntoView({ block: 'center' });
+        return;
+      }
+      if (exportSegments !== editedSegmentsRef.current) return;
       const body = { segments: exportSegments, format, holdShortGaps: holdShortGaps !== false };
+      if (pending) body.acknowledgedMissingCount = pending;
       if (format === 'ass' && options) {
         body.assOptions = options;
       }
@@ -1210,6 +1310,14 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
 
   const resultDuration = useMemo(() => formatResultDuration(segments), [segments]);
   const hasSpeakers = speakerIds.length > 0;
+  let exportTimingNote = 'SRT에는 인식된 대사만 포함되며 첫 대사의 타임코드와 원문을 유지합니다.';
+  if (missingTimingRows.length > 0) {
+    exportTimingNote = '시간 미확정 대사는 TXT에만 포함됩니다. ‘시간 미확정 대사’에서 각 구간의 검토 사유를 확인하세요.';
+  } else if (displayAdjustmentCount > 0) {
+    exportTimingNote = 'SRT·ASS에 짧은 자막의 표시 조정을 반영합니다. 원래 구간으로 나누려면 ‘짧은 자막 확인’에서 표시 조정을 해제하세요.';
+  } else if (localExclusionSummary.startAutomatic > 0) {
+    exportTimingNote = 'SRT에는 인식된 대사만 포함되며, 현재 큐와 일치하는 검증된 시작 하한을 반영합니다.';
+  }
 
   if (!resolved || !user) return null;
 
@@ -1251,14 +1359,19 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
         </div>
         <div>
           <dt>화자</dt>
-          <dd>{hasSpeakers ? `${speakerIds.length}명` : diarize ? '분석됨' : '단일'}</dd>
+          <dd>{hasSpeakers ? `${speakerIds.length}명` : diarize ? '분석됨' : '구분 안 함'}</dd>
         </div>
       </dl>
       {grammarPolishSummary && <div className="batch-note" role="status">
         {polishRestored
           ? `문장 다듬기 전 문장으로 ${restoredPolishCount}개 자막 구간을 복원했습니다.`
           : `문장 다듬기: ${grammarPolishSummary.applied || 0}개 자막 구간에 적용했습니다. 문맥이 모호하거나 검수되지 않은 구간은 원래 맞춤법 교정 결과를 유지합니다.`}
-        {grammarPolishSummary.limited ? ' 파일당 최대 120개 구간·3,360자·60초 한도를 넘긴 내용은 건너뛰었습니다.' : ''}
+        {grammarPolishSummary.limited && !grammarPolishSummary.summary?.selection ? ' 파일당 최대 120개 구간·3,360자·60초 한도를 넘긴 내용은 건너뛰었습니다.' : ''}
+        {grammarPolishSummary.summary?.selection?.mode === 'scribe_distributed' && <p>
+          전체 타임라인 {grammarPolishSummary.summary.selection.inspectedCues}개 구간에서 의심 구간 {grammarPolishSummary.summary.selection.selectedCues}개를 선별했습니다.
+          {' '}처리 {grammarPolishSummary.summary.selection.processedCues}개 · 미처리 {grammarPolishSummary.summary.selection.unprocessedCues}개.
+          {' '}파일당 최대 4묶음 안에서 시간대별로 골랐습니다. 추임새·짧은 응답 {grammarPolishSummary.summary.selection.clearResponseCues}개는 문장 다듬기에서 제외하고 원문을 유지했습니다.
+        </p>}
         {' '}적용된 구간의 타임코드는 원래 음성 구간을 따르며, 새 문장에 맞춘 단어 단위 싱크를 보장하지 않습니다.
         {(grammarPolishStatusCounts.meaning_or_timing_rejected || grammarPolishStatusCounts.unsafe_candidate) ? ` 검수에서 보류한 구간 ${((grammarPolishStatusCounts.meaning_or_timing_rejected || 0) + (grammarPolishStatusCounts.unsafe_candidate || 0))}개.` : ''}
         {grammarPolishStatusCounts.review_pending ? ` 기존 자막 검토가 진행 중인 구간 ${grammarPolishStatusCounts.review_pending}개.` : ''}
@@ -1313,6 +1426,27 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
             </div>
           </div>
 
+          <MissingTimingReview segments={editedSegments} rows={missingTimingRows} sourceAudio={visibleSourceAudio} session={reviewSession}
+            disabled={lineCountMismatch} timingEnabled={timingEnabled} onPlayRange={playReviewRange} onStop={stopReviewPlayback}
+            onApply={applyTimingReviewBatch} onRestore={restoreTimingReviewBatch} onSave={flushEdits} />
+          {displayReview.length > 0 && <details className="subtitle-review subtitle-review-groups">
+            <summary>짧은 자막 확인 · 직접 검토 {displayReview.filter(item => item.kind === 'short').length}개 · 표시 조정 {displayAdjustmentCount}개</summary>
+            <p>0.2초 미만이거나 4글자 이상인데 0.5초 미만인 자막을 먼저 보여 줍니다. SRT·ASS에서 묶은 두 구절은 첫 구절부터 함께 보입니다. 편집행과 원래 시간은 유지됩니다.</p>
+            {displayAdjustmentCount > 0 && <button type="button" className="button button--secondary"
+              disabled={lineCountMismatch} onClick={() => switchDisplay(null, true)}>표시 조정 모두 해제</button>}
+            {displayReview.some(item => item.kind === 'disabled') && <button type="button" className="button button--secondary"
+              disabled={lineCountMismatch} onClick={() => switchDisplay(null, false)}>표시 조정 다시 적용</button>}
+            <ul className="subtitle-review-groups__list">{displayReview.map(item => <li key={item.index}>
+              <p>#{item.index + 1}{item.kind === 'pair' && `–${item.second + 1}`} · {formatSegmentTime(item.start)} · {item.ms}ms · {item.text}</p>
+              <p className="subtitle-review__hint">{item.kind === 'pair' ? `두 번째 구절이 ${item.lead}ms 먼저 보입니다.`
+                : item.kind === 'tail' ? '파형에 맞춰 표시 끝만 조정했습니다.' : item.kind === 'short' ? '짧은 표시 · 발화와 맞는지 확인하세요.' : '표시 조정 해제됨'}</p>
+              <button type="button" className="result-editor-tip__link" onClick={() => openSegmentReview(item.index, item.row, reviewSession)}>구간 편집</button>
+              {visibleSourceAudio?.ready && <button type="button" className="result-editor-tip__link"
+                onClick={() => playReviewRange(item.index, item.row, reviewSession, item)}>앞뒤 포함 듣기</button>}
+              {item.kind !== 'short' && <button type="button" className="result-editor-tip__link" disabled={lineCountMismatch}
+                onClick={() => switchDisplay(item, item.kind !== 'disabled')}>{item.kind === 'disabled' ? '다시 적용' : '원래 표시로 복원'}</button>}
+            </li>)}</ul>
+          </details>}
           <details className="subtitle-review-source">
             <summary>원본 오디오로 검토하기 · 선택</summary>
             <p>파일은 이 창에서만 재생하며 서버에 업로드하지 않습니다. 이 변환과 시작점이 같은 원본인지 직접 확인해 주세요. 다른 파일·계정으로 이동하거나 새로고침하면 다시 연결합니다.</p>
@@ -1326,9 +1460,9 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
                   sourceLastElementRef.current = event.currentTarget;
                   const duration = event.currentTarget.duration;
                   if (!Number.isFinite(duration) || duration <= 0) { setSourceAudioError('원본 파일의 재생 길이를 확인하지 못했습니다.'); return; }
-                  const next = { ...visibleSourceAudio, ready: true }; sourceAudioRef.current = next; setSourceAudio(next);
+                  const next = { ...visibleSourceAudio, ready: true, duration }; sourceAudioRef.current = next; setSourceAudio(next);
                 }}
-                onTimeUpdate={checkRangeEnd} onEnded={stopRangeTimer}
+                onTimeUpdate={checkRangeEnd} onEnded={() => { if (sourceRangeRef.current?.loop) checkRangeEnd(); else stopRangeTimer(); }}
                 onSeeking={(event) => { const range = sourceRangeRef.current; if (range && (event.currentTarget.currentTime < range.start || event.currentTarget.currentTime >= range.end)) stopRangeTimer(); }}
                 onError={() => { if (isCurrentSource(visibleSourceAudio)) { stopRangeTimer(); const next = { ...visibleSourceAudio, ready: false }; sourceAudioRef.current = next; setSourceAudio(next); setSourceAudioError('브라우저에서 이 원본 파일을 재생하지 못했습니다.'); } }} />
               <button type="button" className="button button--secondary" onClick={releaseSourceAudio}>원본 연결 해제</button>
@@ -1338,7 +1472,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
             {reviewMemory.length > 0 && <div><p>이 창의 현재 파일에 기억한 후보 {reviewMemory.length}개 · 다른 영상이나 계정에서 사용하지 않습니다.</p><button type="button" className="button button--secondary" onClick={() => { if (!reviewMountedRef.current || reviewSessionRef.current !== reviewSession) return; reviewMemoryRef.current = []; setReviewMemoryState({ scope: reviewScope, items: [] }); }}>이 파일의 후보 기억 지우기</button></div>}
           </details>
           {saveState === 'failed' && saveError && <p className="subtitle-review__error" role="alert">{saveError}</p>}
-          <p className="subtitle-review-guidance">구간별 편집에서 문구·시간 검토와 원본 듣기를 사용할 수 있습니다. {exclusionEnabled ? '무음 근거로 자동 제외되거나 직접 제외한 구간 외에는 미검토 대사도 다운로드에 포함합니다.' : '검토가 끝나지 않은 대사도 다운로드에 포함합니다.'}</p>
+          <p className="subtitle-review-guidance">구간별 편집에서 문구·시간 검토와 원본 듣기를 사용할 수 있습니다. {exclusionEnabled ? '무음 근거로 자동 제외되거나 직접 제외한 구간 외에는 시간이 있는 미검토 대사도 다운로드에 포함합니다.' : '시간이 있는 미검토 대사도 다운로드에 포함합니다.'}</p>
           {exclusionEnabled && (localExclusionSummary.groups.length > 0 || localExclusionSummary.rows.length > 0 || localExclusionSummary.startUnavailable > 0) && <details className="subtitle-review subtitle-review-groups">
             <summary>반복·제외 검토 · {localExclusionSummary.groups.length}개 묶음 · 제외 {localExclusionSummary.automatic + localExclusionSummary.user}개{localExclusionSummary.rows.length > 0 ? ` · 개별 구간 ${localExclusionSummary.rows.length}개` : ''}</summary>
             <p role="status">무음 근거 자동 제외 {localExclusionSummary.automatic}개 · 사용자 제외 {localExclusionSummary.user}개 · 복원 {localExclusionSummary.restored}개 · 미확정 검토 {localExclusionSummary.review}개</p>
@@ -1452,8 +1586,9 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
                     onConfirmCurrentReview={confirmCurrentReview}
                     onUseRememberedReview={useRememberedReview}
                     onPlayReviewRange={playReviewRange}
-                    timingEnabled={timingEnabled}
-                    displayHoldEnabled={holdShortGaps !== false}
+                    timingEnabled={timingEnabled || isScribeTimingRepair(segment)}
+                    displayHoldEnabled={timingEnabled && holdShortGaps !== false}
+                    timingBlockedReason={getFixedSpeakerTimingConflict(editedSegments, index)}
                     pendingTiming={pendingTimings[index]?.session === reviewSession ? pendingTimings[index] : undefined}
                     timingError={timingError?.scope === reviewScope && timingError.index === index ? timingError.message : ''}
                     onTimingChange={changeTiming}
@@ -1481,7 +1616,7 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
               {DOWNLOAD_FORMATS.map((format) => (
                 <button
                   className={format.id === 'ass' && showAssPanel ? 'export-option is-active' : 'export-option'}
-                  disabled={downloading || lineCountMismatch || !hasIncludedSubtitles}
+                  disabled={downloading || lineCountMismatch || (!hasIncludedSubtitles && !(format.id === 'txt' && missingTimingRows.length))}
                   key={format.id}
                   onClick={() => handleDownload(format.id)}
                   type="button"
@@ -1498,10 +1633,10 @@ export function ResultEditor({ resultOverride = null, resultState = null, server
               ))}
             </div>
 
-            <p className="result-tool-note">{localExclusionSummary.startAutomatic > 0
-              ? 'SRT에는 인식된 대사만 포함되며, 현재 큐와 일치하는 검증된 시작 하한을 반영합니다.'
-              : 'SRT에는 인식된 대사만 포함되며 첫 대사의 타임코드와 원문을 유지합니다.'} 글자 크기는 편집 프로그램에 따라 달라질 수 있습니다.</p>
-            {!hasIncludedSubtitles && <p className="result-tool-note" role="status">남은 자막 없음 · 내보낼 대사가 없어 SRT·ASS·TXT를 만들 수 없습니다. 구간별 검토에서 제외한 자막을 복원할 수 있습니다.</p>}
+            <p className="result-tool-note">{exportTimingNote} 글자 크기는 편집 프로그램에 따라 달라질 수 있습니다.</p>
+            {!hasIncludedSubtitles && <p className="result-tool-note" role="status">{missingTimingRows.length
+              ? '시간이 지정된 대사가 없어 현재는 TXT만 받을 수 있습니다.'
+              : '남은 자막 없음 · 내보낼 대사가 없어 SRT·ASS·TXT를 만들 수 없습니다. 구간별 검토에서 제외한 자막을 복원할 수 있습니다.'}</p>}
             <p className="result-tool-note">SRT는 밀리초 타임코드로 저장됩니다. 프리미어 시퀀스의 프레임레이트를 원본 영상과 맞춰 주세요.</p>
             {hasSpeakers && (
               <p className="result-tool-note">화자 색상은 SRT와 ASS에 포함됩니다.</p>

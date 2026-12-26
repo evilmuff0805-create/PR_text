@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '../lib/supabase.js';
 import { normalizeLanguage } from './language.js';
 import { probeAudioDuration, transcribe } from './whisper.js';
+import { validateTranscriptionProvider } from './scribe.js';
 import { joinSegmentText, processTranscriptionSegments } from './transcription-processing.js';
 
 export const OPERATION_BUCKET = 'transcription-operation-audio';
@@ -80,6 +81,11 @@ function summarizeProviderTimings(rawTimings) {
     : undefined;
   const failedChunk = summarizeChunkTiming(rawTimings.failedChunk);
   const summary = withoutUndefined({
+    ...(rawTimings.model === 'scribe_v3' && rawTimings.provider === 'elevenlabs' ? {
+      provider: 'elevenlabs', model: 'scribe_v3', scribeMs: finiteNumber(rawTimings.scribeMs),
+      estimatedCostUsd: Number.isFinite(rawTimings.estimatedCostUsd) && rawTimings.estimatedCostUsd >= 0
+        ? Number(rawTimings.estimatedCostUsd.toFixed(8)) : undefined,
+    } : {}),
     compressionMs: finiteNumber(rawTimings.compressionMs),
     splitMs: finiteNumber(rawTimings.splitMs),
     openaiMs: finiteNumber(rawTimings.openaiMs),
@@ -190,6 +196,8 @@ export function createTranscriptionOperations({
       creditsUsed: operation.credits_reserved, creditsRemaining: await credits(userId), creditsRestored: operation.credits_restored,
       error: terminal(operation.status) ? operation.error_message : undefined,
       ...(operation.status === 'completed' ? { text: operation.result_text, segments: operation.result_segments,
+        ...(operation.polish_mode === 'grammar' && operation.timings?.polishSummary?.summary?.selection?.mode === 'scribe_distributed'
+          ? { grammarPolish: operation.timings.polishSummary } : {}),
         language: operation.result_language, transcriptionLogId: operation.transcription_log_id } : {}),
     };
   }
@@ -201,6 +209,7 @@ export function createTranscriptionOperations({
   async function enqueue({ userId, operationKey, buffer, filename, contentType, language, polishMode = 'preserve' }) {
     if (!['preserve', 'grammar'].includes(polishMode)) throw Object.assign(new Error('문법 다듬기 옵션을 확인해주세요.'), { status: 400 });
     if (!isOperationKey(operationKey)) throw Object.assign(new Error('유효하지 않은 작업 키입니다.'), { status: 400 });
+    validateTranscriptionProvider();
     if (process.env.TRANSCRIPTION_OPERATIONS_ENABLED !== 'true' && !await getByKey(operationKey, userId)) {
       throw Object.assign(new Error('기존 변환 방식으로 진행합니다.'), { code: 'LEGACY_MODE' });
     }
@@ -317,10 +326,11 @@ export function createTranscriptionOperations({
         context.controller.signal.throwIfAborted();
         const raw = await transcribeAudio(buffer, operation.filename, operation.requested_language, { durationSeconds: Number(operation.duration_seconds), signal: context.controller.signal });
         context.controller.signal.throwIfAborted();
+        const batchOption = operation.batch_id ? { batch: true } : {};
         const processed = operation.polish_mode === 'grammar'
           ? await processSegments(raw.segments, raw.language, { polishMode: 'grammar', signal: context.controller.signal,
-            audioBuffer: buffer, originalname: operation.filename })
-          : await processSegments(raw.segments, raw.language, { audioBuffer: buffer, originalname: operation.filename, signal: context.controller.signal });
+            ...batchOption, audioBuffer: buffer, originalname: operation.filename })
+          : await processSegments(raw.segments, raw.language, { ...batchOption, audioBuffer: buffer, originalname: operation.filename, signal: context.controller.signal });
         context.controller.signal.throwIfAborted();
         providerFinished = true;
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -328,7 +338,14 @@ export function createTranscriptionOperations({
             checkpoint = await rpc('checkpoint_transcription_operation', { p_operation_id: operation.id, p_worker_token: context.workerToken,
               p_text: joinSegmentText(processed.segments), p_segments: processed.segments, p_language: normalizeLanguage(raw.language),
               p_timings: { provider: raw.timings, correction: processed.correctionTimings,
+                ...(processed.scribeContinuity ? { scribeContinuity: processed.scribeContinuity } : {}),
                 ...(processed.grammarPolish?.metrics ? { grammarPolish: processed.grammarPolish.metrics } : {}),
+                ...(processed.grammarPolish?.summary?.selection?.mode === 'scribe_distributed' ? {
+                  polishSummary: {
+                    applied: processed.grammarPolish.applied, limited: processed.grammarPolish.limited,
+                    unavailable: processed.grammarPolish.unavailable, summary: processed.grammarPolish.summary,
+                  },
+                } : {}),
                 ...(processed.localTranscriptReview ? { localTranscriptReview: processed.localTranscriptReview } : {}),
                 elapsedMs: Date.now() - started } });
             if (checkpoint) break;

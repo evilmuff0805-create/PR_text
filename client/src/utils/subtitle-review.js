@@ -22,6 +22,83 @@ const validTimingText = (value) => validText(value) && value.trim() && !/[\u0000
 const LOCAL_EXCLUSION_TOKEN = /^[a-z][a-z0-9_-]{0,95}$/;
 const LOCAL_EXCLUSION_REASONS = new Set(['distributed_repetition', 'suspicious_silence', 'exact_zero_with_provider_risk', 'user_selection']);
 const hasSpeaker = (segment) => segment?.speaker !== undefined && segment.speaker !== null && segment.speaker !== '';
+const validSourceRange = (start, end) => Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start;
+import { hasScribeTimingMarker, isScribeTimingMissing } from '../../../src/services/pending-timing.js';
+export { isScribeTimingMissing };
+export { scribeDisplayReview } from './scribe-display-review.js';
+export function isPriorityPoint(segment) {
+  const plan = segment?.scribePointPriority;
+  return plan?.version === 1 && plan.priority === 'phrase' && isScribeTimingMissing(segment)
+    && plan.start === segment.start && plan.sourceEnd === segment.end
+    && plan.turn === segment.scribeTurn && plan.matchingText === segment.text;
+}
+
+export function orderedTimingRows(segments) {
+  const phrases = [], others = [];
+  segments.forEach((segment, index) => {
+    if (isScribeTimingMissing(segment)) (isPriorityPoint(segment) ? phrases : others).push({
+      segment, index, blockedReason: getFixedSpeakerTimingConflict(segments, index),
+    });
+  });
+  return phrases.concat(others);
+}
+export { confirmPendingExport } from './pending-export.js';
+
+export function scribeTimingReason(segment) {
+  const review = segment?.scribeTimingReview;
+  if (!isScribeTimingMissing(segment) || review?.version !== 1 || review.start !== segment.start
+    || review.turn !== segment.scribeTurn || review.matchingText !== segment.text) return '';
+  switch (review.alignmentReason) {
+    case 'occupied_anchor': return '같은 시각에 이미 표시 중인 다른 대사가 있어요.';
+    case 'insufficient_room': return '앞뒤 대사 사이에 별도로 표시할 시간이 부족해요.';
+    case 'joint_ambiguous': return '같은 시각의 여러 대사를 분리할 음성 경계가 불분명해요.';
+    case 'joint_review': return '같은 시각의 대사들에 대한 후보예요. 순서와 화자를 원음에서 확인해 주세요.';
+    case 'reference_ambiguous': return '같은 화자의 다른 발음과 비교해도 시각을 정하기 어려워요.';
+    case 'local_review': return '원래 시각 앞뒤의 파형에서 찾은 후보예요. 원음을 듣고 확인해 주세요.';
+    case 'competing_ranges': return '여러 후보가 같은 소리 구간을 가리켜요.';
+    case 'export_conflict': return '기존 자막의 표시 시간을 보호하기 위해 적용을 보류했어요.';
+    case 'analysis_limit': return '로컬 분석 한도에 도달했어요. 원음을 듣고 시간을 확인해 주세요.';
+  }
+  switch (review.reason) {
+    case 'same_start_rows': return '다른 대사와 시작 시각이 같아요.';
+    case 'previous_boundary_touch': return '앞 대사가 끝나는 시각과 맞닿아 있어요.';
+    case 'overlapping_rows':
+    case 'source_or_row_conflict': return '다른 발화와 시간이 겹쳐요.';
+    case 'noise_music_or_stationary_signal': return '목소리와 배경음을 구분하기 어려워요.';
+    case 'voiced_decay_review':
+    case 'point_waveform_review':
+    case 'isolated_point_review': return '파형에서 찾은 종료 후보를 원음과 비교해 주세요.';
+    case 'not_isolated': return '주변 소리와 발화의 경계가 불분명해요.';
+    case 'ambiguous_word_anchor':
+    case 'missing_or_ambiguous_word_anchor':
+    case 'missing_word_anchor': return '원본 단어의 시간을 확정하기 어려워요.';
+    case 'overlapping_source': return '원본 단어 구간이 다른 발화와 겹쳐요.';
+    case 'next_boundary_or_incomplete_window': return '다음 대사 경계 또는 분석 범위 때문에 종료를 확정하지 못했어요.';
+    case 'incomplete_preceding_context': return '시작 앞의 소리를 충분히 확인하지 못했어요.';
+    case 'no_unique_voiced_onset': return '하나의 발화 시작을 구분하기 어려워요.';
+    case 'preceding_signal_not_separated': return '앞 소리와 현재 발화가 분리되어 있지 않아요.';
+    case 'renewed_or_multiple_voice_islands': return '여러 발화나 반복된 소리의 경계를 직접 확인해 주세요.';
+    case 'no_separated_voiced_endpoint': return '파형에서 분리된 발화 끝을 찾지 못했어요.';
+    case 'protected_timing': return '이미 편집하거나 확인한 시간을 유지했어요.';
+    default: return '원음에서 발화 구간을 확인해 주세요.';
+  }
+}
+
+export function isScribeTimingRepair(segment) {
+  const original = segment?.subtitleReview?.originalTiming;
+  return hasScribeTimingMarker(segment) && (isScribeTimingMissing(segment)
+    || (segment.timingSource === 'manual' && validSourceRange(original?.start, original?.end) && original.start === original.end));
+}
+
+export function getFixedSpeakerTimingConflict(segments, index) {
+  const segment = segments[index];
+  if (!hasSpeaker(segment) || !isScribeTimingMissing(segment)) return '';
+  const previous = segments[index - 1], next = segments[index + 1];
+  // A marked neighbour can still be moved in the same review.
+  if (!Number.isFinite(previous?.end) || !Number.isFinite(next?.start) || previous.end < next.start
+    || isScribeTimingRepair(previous) || isScribeTimingRepair(next)) return '';
+  return '앞뒤 화자 구간 사이에 빈 시간이 없어 이 대사의 시간을 지정할 수 없습니다. 대사는 TXT에 남고 SRT·ASS에서는 빠집니다.';
+}
 
 // Keep the snapshot after edits so an old exclusion cannot follow new speech.
 export function normalizeLocalExclusion(value) {
@@ -67,7 +144,7 @@ export function setSubtitleExclusion(segment, excluded) {
 }
 
 function normalizeTimingEvidence(value, confirmed = false) {
-  if (!value || !validRange(value.sourceStart, value.sourceEnd) || !validRange(value.start, value.end)
+  if (!value || !(confirmed ? validSourceRange(value.sourceStart, value.sourceEnd) : validRange(value.sourceStart, value.sourceEnd)) || !validRange(value.start, value.end)
     || !validTimingText(value.matchingText)
     || (confirmed ? value.status !== 'confirmed' : !['consistent_estimate', 'unverified'].includes(value.status))) return undefined;
   const result = { sourceStart: value.sourceStart, sourceEnd: value.sourceEnd, start: value.start, end: value.end,
@@ -96,7 +173,7 @@ export function normalizeSubtitleReview(value, currentText) {
   }
   const timingCandidate = normalizeTimingEvidence(value.timingCandidate);
   if (timingCandidate && (currentText === undefined || timingCandidate.matchingText === currentText)) review.timingCandidate = timingCandidate;
-  if (validRange(value.originalTiming?.start, value.originalTiming?.end)) review.originalTiming = { start: value.originalTiming.start, end: value.originalTiming.end };
+  if (validSourceRange(value.originalTiming?.start, value.originalTiming?.end)) review.originalTiming = { start: value.originalTiming.start, end: value.originalTiming.end };
   const timingConfirmation = normalizeTimingEvidence(value.timingConfirmation, true);
   if (timingConfirmation && review.originalTiming && timingConfirmation.sourceStart === review.originalTiming.start
     && timingConfirmation.sourceEnd === review.originalTiming.end
@@ -117,6 +194,7 @@ export function normalizeSubtitleReview(value, currentText) {
 // Explicit time confirmation is an edit even when the text stays unchanged.
 export const subtitleEditSignature = (segments) => JSON.stringify(segments.map((segment) => ({
   start: segment.start, end: segment.end, text: segment.text ?? '', timingSource: segment.timingSource === 'manual' ? 'manual' : undefined,
+  scribeKeepSeparate: segment.scribeKeepSeparate === true || undefined,
   subtitleReview: normalizeSubtitleReview(segment.subtitleReview, segment.text),
   fixedCuePlan: normalizeFixedCuePlan(segment.fixedCuePlan),
 })));
@@ -153,6 +231,41 @@ function discardFixedEvidence(segment, next) {
 }
 
 export function getSubtitleTimingCandidate(segment) {
+  const local = segment?.scribeAudioCandidate;
+  const evidence = local?.evidence;
+  if (local?.version === 3 && isScribeTimingMissing(segment) && segment.timingSource !== 'manual'
+    && local.turn === segment.scribeTurn && local.matchingText === segment.text
+    && local.sourceStart === segment.start && local.sourceEnd === segment.end
+    && validRange(local.start, local.end) && local.end - local.start >= .2 - 1e-8
+    && local.start >= segment.start - 1 && local.end <= segment.start + (evidence?.method === 'joint_voice' ? 6 : 3)
+    && evidence?.automatic === false && evidence.variable === true
+    && ['forward_voice','reverse_voice','reference_dtw','joint_voice'].includes(evidence.method)
+    && Number.isInteger(evidence.channels) && evidence.channels >= 1 && evidence.channels <= 2
+    && Number.isFinite(evidence.sampleRate) && evidence.sampleRate >= 8000
+    && Number.isFinite(evidence.windowStart) && evidence.windowStart >= 0 && evidence.windowStart <= local.start
+    && Number.isFinite(evidence.windowEnd) && evidence.windowEnd >= local.end
+    && Number.isInteger(evidence.voicedFrames) && evidence.voicedFrames >= 4
+    && Number.isInteger(evidence.inspectedFrames) && evidence.inspectedFrames >= evidence.voicedFrames) {
+    return { start: local.start, end: local.end, status: 'unverified', local: true, version: 3, evidence: { ...evidence } };
+  }
+  const v2 = local?.version === 2 && isScribeTimingMissing(segment) && local.reason === 'point_waveform_review'
+    && evidence?.method === 'adaptive_point_voicing' && evidence.automatic === false
+    && evidence.ownership === 'unique_source_words' && evidence.endpoint === 'last_voiced_frame_centre'
+    && Number.isFinite(evidence.sampleRate) && evidence.sampleRate >= 8000
+    && Number.isSafeInteger(evidence.channels) && evidence.channels >= 1
+    && Number.isSafeInteger(evidence.selectedChannel) && evidence.selectedChannel >= 0 && evidence.selectedChannel < evidence.channels
+    && Number.isFinite(evidence.windowStart) && evidence.windowStart >= 0 && evidence.windowStart <= local.start
+    && Number.isFinite(evidence.windowEnd) && evidence.windowEnd >= local.end
+    && Number.isSafeInteger(evidence.voicedFrames) && evidence.voicedFrames > 0
+    && Number.isSafeInteger(evidence.inspectedFrames) && evidence.inspectedFrames >= evidence.voicedFrames
+    && Number.isFinite(evidence.endpointOffsetSeconds) && evidence.endpointOffsetSeconds >= 0
+    && Math.abs(local.end - local.start - evidence.endpointOffsetSeconds) <= 1e-6;
+  if ((local?.version === 1 || v2) && local.start === segment.start && local.sourceEnd === segment.end
+    && local.matchingText === segment.text && segment.timingSource !== 'manual'
+    && validRange(local.start, local.end) && local.end > segment.end && local.end - local.start <= (v2 ? 3 : .45) + 1e-9) {
+    return { start: local.start, end: local.end, status: 'unverified', local: true,
+      ...(v2 ? { version: 2, reason: local.reason, evidence: { ...evidence } } : {}) };
+  }
   const candidate = normalizeSubtitleReview(segment?.subtitleReview, segment?.text)?.timingCandidate;
   return candidate && candidate.sourceStart === segment.start && candidate.sourceEnd === segment.end ? candidate : undefined;
 }
@@ -183,6 +296,8 @@ export function parseSubtitleTimeInput(value) {
 
 export function validateSubtitleTiming(segments, index, start, end, { durationSeconds } = {}) {
   const segment = segments[index];
+  const conflict = getFixedSpeakerTimingConflict(segments, index);
+  if (conflict) return conflict;
   if (!segment || !validRange(start, end)) return '발화 시작·끝을 밀리초 3자리 이내의 초 또는 HH:MM:SS.mmm로 입력하고, 끝을 시작보다 뒤로 맞춰 주세요.';
   if (Number.isFinite(segment.audioStartFloor) && start < segment.audioStartFloor) return '검증된 오디오 시작 하한보다 앞선 시간을 적용할 수 없습니다.';
   if (Number.isFinite(durationSeconds) && durationSeconds > 0 && end > durationSeconds) return '발화 끝은 연결한 원본 파일의 재생 길이를 넘을 수 없습니다.';
@@ -191,8 +306,72 @@ export function validateSubtitleTiming(segments, index, start, end, { durationSe
   return null;
 }
 
+// Validate the final timeline once so adjacent repairs can be committed together.
+// No range is inferred or distributed: every replacement comes from an input.
+export function validateSubtitleTimingBatch(segments, entries, options = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return { error: '확인할 자막 행을 선택해 주세요.', errors: [] };
+  const seen = new Set(), timeline = segments.slice(), errors = [];
+  for (const entry of entries) {
+    if (!Number.isSafeInteger(entry.index) || !segments[entry.index] || seen.has(entry.index)
+      || (entry.base && segments[entry.index] !== entry.base)) {
+      return { error: '검토 중인 자막이 바뀌었습니다. 현재 결과에서 다시 열어 주세요.', errors: [] };
+    }
+    seen.add(entry.index);
+    timeline[entry.index] = { ...segments[entry.index], start: entry.start, end: entry.end };
+  }
+  for (const { index, start, end } of entries) {
+    const segment = segments[index];
+    const restoringPoint = options.restore === true && isScribeTimingRepair(segment)
+      && segment.subtitleReview?.originalTiming?.start === start && segment.subtitleReview?.originalTiming?.end === end
+      && validSourceRange(start, end) && start === end;
+    let error;
+    if (restoringPoint) {
+      if (Number.isFinite(options.durationSeconds) && end > options.durationSeconds) error = '복원할 원시각이 연결한 파일의 길이를 넘습니다.';
+      const previous = timeline[index - 1], next = timeline[index + 1];
+      if ((Number.isFinite(previous?.end) && start < previous.end) || (Number.isFinite(next?.start) && end > next.start)) {
+        error = '원시각과 이웃 자막이 충돌합니다. 함께 조정한 행을 같이 복원해 주세요.';
+      }
+    } else error = validateSubtitleTiming(timeline, index, start, end, options);
+    if (error) errors.push({ index, message: getFixedSpeakerTimingConflict(segments, index) || error });
+  }
+  return { error: errors.length ? `#${errors[0].index + 1} ${errors[0].message}` : null, errors, timeline };
+}
+
+export const SUBTITLE_REVIEW_FRAME_SECONDS = 1001 / 30000;
+
+export function nudgeSubtitleTimeInput(input, frames) {
+  const seconds = parseSubtitleTimeInput(input);
+  if (!Number.isFinite(seconds) || !Number.isSafeInteger(frames)) return input;
+  return formatSubtitleTimeInput(Math.max(0, seconds + frames * SUBTITLE_REVIEW_FRAME_SECONDS));
+}
+
+export function getSubtitleTimingReviewGroup(segments, index) {
+  if (!segments[index]) return [];
+  const start = segments[index].start;
+  let first = index, last = index;
+  while (first > 0 && segments[first - 1].start === start) first--;
+  while (last + 1 < segments.length && segments[last + 1].start === start) last++;
+  return Array.from({ length: Math.min(segments.length - 1, last + 1) - Math.max(0, first - 1) + 1 }, (_, offset) => Math.max(0, first - 1) + offset);
+}
+
+export function restoreSubtitleTiming(segment) {
+  const prior = normalizeSubtitleReview(segment?.subtitleReview, segment?.text);
+  const original = prior?.originalTiming;
+  if (!original || segment.timingSource !== 'manual') return segment;
+  if (original.start === original.end && !isScribeTimingRepair(segment)) return segment;
+  const review = { ...prior };
+  delete review.timingConfirmation;
+  delete review.timingCandidate;
+  delete review.localStart;
+  const restored = { ...segment, ...original, timingSource: 'manual', subtitleReview: review };
+  delete restored.sourceWords;
+  delete restored.wordAlignedCues;
+  delete restored.fixedCuePlan;
+  return restored;
+}
+
 export function confirmSubtitleTiming(segment, start, end) {
-  if (!validRange(start, end) || !validRange(segment?.start, segment?.end)
+  if (!validRange(start, end) || (!validRange(segment?.start, segment?.end) && !isScribeTimingMissing(segment))
     || (Number.isFinite(segment.audioStartFloor) && start < segment.audioStartFloor)) return segment;
   const unchangedRange = start === segment.start && end === segment.end;
   const prior = unchangedRange ? normalizeSubtitleReview(segment.subtitleReview, segment.text) : reviewBeforeContentChange(segment);

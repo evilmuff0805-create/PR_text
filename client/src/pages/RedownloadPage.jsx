@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { isScribeTimingMissing, confirmPendingExport } from '../utils/subtitle-review.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
 import { BatchArchiveList } from '../components/BatchTranscriptionPanel.jsx';
 import HistoryDateTime from '../components/HistoryDateTime.jsx';
@@ -7,6 +9,7 @@ const LIMIT = 20;
 const DOWNLOAD_FORMATS = ['srt', 'txt', 'ass'];
 
 export default function RedownloadPage() {
+  const navigate = useNavigate();
   const { token } = useAuth();
   const [transcriptionLogs, setTranscriptionLogs] = useState([]);
   const [transcriptionTotal, setTranscriptionTotal] = useState(0);
@@ -73,7 +76,13 @@ export default function RedownloadPage() {
           ? '인식된 대사가 없어 자막 파일을 만들 수 없습니다. 원본을 확인해 주세요.'
           : '저장된 세그먼트 데이터가 없습니다.');
       }
-      if (format === 'srt' && !segments.some(segment => segment.text?.replace(/\./g, '').trim() && segment.end > segment.start)) {
+      const pending = format === 'txt' ? 0 : segments.filter(isScribeTimingMissing).length;
+      const timed = segments.some(segment => segment.text?.replace(/\./g, '').trim() && segment.end > segment.start);
+      if (pending && (!timed || !await confirmPendingExport(pending, format))) {
+        navigate('/result', { state: { transcriptionLogId: logId } });
+        return;
+      }
+      if (format === 'srt' && !timed) {
         throw new Error('인식된 대사가 없어 자막 파일을 만들 수 없습니다. 원본을 확인해 주세요.');
       }
 
@@ -83,7 +92,8 @@ export default function RedownloadPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ segments, format, holdShortGaps: data.holdShortGaps !== false }),
+        body: JSON.stringify({ segments, format, holdShortGaps: data.holdShortGaps !== false,
+          ...(pending ? { acknowledgedMissingCount: pending } : {}) }),
       });
       if (!downloadResponse.ok) {
         const error = await downloadResponse.json().catch(() => null);
@@ -112,7 +122,7 @@ export default function RedownloadPage() {
         <p className="workspace-kicker">TRANSCRIPTION ARCHIVE</p>
         <h1 className="workspace-title">변환_재다운로드</h1>
         <p className="workspace-description">
-          완료된 변환 기록을 확인하고 자막 파일을 다시 다운로드합니다. SRT는 실제 인식된 대사로 시작하며 타임코드와 원문을 유지합니다.
+          저장된 변환 결과와 편집 내용을 다시 받습니다. 시간 미확정 대사는 TXT에 남고 SRT·ASS에서는 빠집니다.
         </p>
         <p className="result-tool-note">SRT는 밀리초 타임코드로 저장됩니다. 프리미어 시퀀스의 프레임레이트를 원본 영상과 맞춰 주세요.</p>
       </header>

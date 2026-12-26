@@ -3,7 +3,7 @@ export const supportFaqs = Object.freeze([
   {
     id: 'create-subtitles',
     question: '음성이나 영상으로 자동 자막을 어떻게 만드나요?',
-    answer: '음성 또는 영상 파일을 선택하고 원본 언어를 자동 감지하거나 직접 고른 뒤 변환을 시작합니다. 완료되면 구간별 문장을 확인하고 수정해 SRT, TXT, ASS로 내려받을 수 있습니다. 영상은 오디오를 추출해 자막을 만듭니다.',
+    answer: '음성 또는 영상 파일을 선택하고 원본 언어를 자동 감지하거나 직접 고른 뒤 변환을 시작합니다. 완료되면 구간별 문장을 확인하고 수정해 SRT, TXT, ASS로 내려받을 수 있습니다. 영상은 화면이 포함된 원본 파일 그대로 음성 인식 업체에 전송될 수 있습니다.',
     relatedLinks: [{ href: '/guide#guide-upload', label: '파일 업로드와 언어 선택 순서 보기' }],
   },
   {
@@ -65,9 +65,9 @@ export const supportFaqs = Object.freeze([
   },
   {
     id: 'audio-storage',
-    question: '업로드한 원본 음성 파일은 저장되나요?',
-    answer: '원본 음성 파일은 변환에 사용하며 서비스 데이터베이스에 영구 저장하지 않습니다. 변환 과정에서 생긴 임시 파일은 처리가 끝난 뒤 삭제합니다. 변환 결과와 계정 기록의 보관·삭제 기준은 개인정보처리방침에서 확인할 수 있습니다.',
-    relatedLinks: [{ href: '/privacy#privacy-purpose', label: '음성 파일과 변환 기록의 처리 기준 보기' }],
+    question: '업로드한 원본 음성·영상 파일은 저장되나요?',
+    answer: '원본 음성·영상 파일은 변환에 사용하며 서비스 데이터베이스에 영구 저장하지 않습니다. 변환 과정에서 생긴 임시 파일은 처리가 끝난 뒤 삭제합니다. 변환 결과와 계정 기록의 보관·삭제 기준은 개인정보처리방침에서 확인할 수 있습니다.',
+    relatedLinks: [{ href: '/privacy#privacy-purpose', label: '음성·영상 파일과 변환 기록의 처리 기준 보기' }],
   },
   {
     id: 'processing-time',

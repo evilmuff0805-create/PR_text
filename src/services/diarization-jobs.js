@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { estimateScribeCostUsd, validateTranscriptionProvider } from './scribe.js';
 import { normalizeLanguage } from './language.js';
 import { performance } from 'perf_hooks';
 import { supabaseAdmin } from '../lib/supabase.js';
@@ -148,7 +149,10 @@ export function createDiarizationJobTimingLog({
     attempt: job.attempt_count,
     audioSeconds: Number(job.duration_seconds) || 0,
     // Transcription only. The Luna correction cost is reported under `correction`.
-    transcriptionCostUsd: estimateDiarizationCostUsd(job.duration_seconds),
+    ...(rawTimings?.model === 'scribe_v3' ? {
+      transcriptionModel: 'scribe_v3',
+      transcriptionCostUsd: rawTimings.estimatedCostUsd ?? estimateScribeCostUsd(Number(job.duration_seconds)),
+    } : { transcriptionCostUsd: estimateDiarizationCostUsd(job.duration_seconds) }),
     wallStartedAt: new Date(wallStartedAt).toISOString(),
     wallCompletedAt: new Date(wallCompletedAt).toISOString(),
     segmentCount,
@@ -180,6 +184,7 @@ export function createDiarizationJobTimingLog({
         ...fields,
         compression: rawTimings?.compressionMs,
         openai: rawTimings?.openaiMs,
+        scribe: rawTimings?.scribeMs,
       })
         .filter(([, value]) => Number.isFinite(value))
         .map(([name, value]) => [`${name}Ms`, roundTiming(value)])
@@ -236,6 +241,7 @@ export async function enqueueDiarizationJob({
   creditsNeeded,
   polishMode = 'preserve',
 }) {
+  validateTranscriptionProvider();
   const storagePath = storagePathFor(userId, storageFilename);
   const { error: uploadError } = await supabaseAdmin.storage
     .from(STORAGE_BUCKET)

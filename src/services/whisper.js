@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { scribeEnabled, transcribeScribe } from './scribe.js';
 import { toFile } from 'openai';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -483,6 +484,14 @@ export async function transcribeWithDiarization(
   { durationSeconds, signal } = {},
   dependencies,
 ) {
+  if (scribeEnabled()) {
+    if (durationSeconds > DIARIZATION_MAX_AUDIO_SECONDS) throw createDiarizationDurationLimitError();
+    const result = await transcribeScribe(buffer, originalname, language, { durationSeconds, signal, diarize: true });
+    if (result.segments.some(segment => segment.end > DIARIZATION_BACKSTOP_SECONDS)) {
+      throw createDiarizationDurationLimitError();
+    }
+    return result;
+  }
   try {
     const params = {
       model: 'gpt-4o-transcribe-diarize',
@@ -581,6 +590,10 @@ export async function transcribe(buffer, originalname, language, {
   durationSeconds, signal, vocabulary, recheckCompressed = true, recheckBoundaries = true,
   boundaryReviewIndices, boundaryReviewWindows,
 } = {}) {
+  if (scribeEnabled()) {
+    const result = await transcribeScribe(buffer, originalname, language, { durationSeconds, signal });
+    return { ...result, segments: attachVerifiedAudioStartFloor(result.segments, buffer) };
+  }
   try {
     const params = {
       model: 'whisper-1',

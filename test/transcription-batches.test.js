@@ -158,6 +158,26 @@ test('upload failure preserves uncertain originals and late cancellation cleans 
   assert.equal(cancelled.operation.audio_deleted_at, null);
 });
 
+test('a misconfigured provider blocks new batches, uploads, starts and retries but allows cancellation', async t => {
+  const saved = process.env.TRANSCRIPTION_PROVIDER;
+  t.after(() => {
+    if (saved === undefined) delete process.env.TRANSCRIPTION_PROVIDER;
+    else process.env.TRANSCRIPTION_PROVIDER = saved;
+  });
+  process.env.TRANSCRIPTION_PROVIDER = 'typo';
+  const f = fixture();
+  const request = { userId: f.owner, batchId: f.id, requestId: randomUUID() };
+  const configError = { code: 'CONFIGURATION' };
+  await assert.rejects(f.service.create(f.payload), configError);
+  await assert.rejects(f.service.upload(f.audio), configError);
+  await assert.rejects(f.service.start({ ...request, expectedCredits: 4 }), configError);
+  await assert.rejects(f.service.retry({ ...request, itemId: f.itemId }), configError);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.uploads, []);
+  await f.service.cancel(f.id, f.owner);
+  assert.deepEqual(f.aborted, [f.opId]);
+});
+
 test('start and retry forward exact request keys and authoritative credit confirmation', async () => {
   const f = fixture(), requestId = randomUUID();
   await f.service.start({ userId: f.owner, batchId: f.id, requestId, expectedCredits: 4 });

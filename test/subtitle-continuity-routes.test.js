@@ -59,6 +59,24 @@ async function fixture(t, { mapping = null, mappingError = null, mappingThrows =
   return { request, download, queries, warnings };
 }
 
+test('pending timing must be acknowledged for timed exports only and never generates a fabricated cue', async t => {
+  const {download}=await fixture(t);
+  const point={start:3.5,end:3.5,text:'어 어',scribeTurn:1};
+  const segments=[dialogue[0],point,dialogue[1]];
+  for(const format of ['srt','ass']) {
+    for (const acknowledgedMissingCount of [undefined,0,2,'1']) {
+      const denied=await download({segments,format,acknowledgedMissingCount});
+      assert.equal(denied.status,409);
+      assert.equal((await denied.json()).count,1);
+    }
+    const ok=await download({segments,format,acknowledgedMissingCount:1});
+    assert.equal(ok.status,200);
+    assert.doesNotMatch(await ok.text(),/어 어/);
+    assert.equal((await download({segments:[point],format,acknowledgedMissingCount:1})).status,422);
+  }
+  assert.match(await (await download({segments,format:'txt'})).text(),/앞쪽 안내 어 어 뒤쪽 안내/);
+});
+
 test('ordinary authenticated SRT and ASS fill short gaps without changing supplied speech times', async t => {
   const route = await fixture(t), before = structuredClone(dialogue);
   for (const format of ['srt', 'ass']) {

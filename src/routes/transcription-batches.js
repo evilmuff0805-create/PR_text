@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import { authMiddleware } from '../middleware/auth.js';
 import uploadMiddleware from '../middleware/upload.js';
 import { isBatchId } from '../services/transcription-batches.js';
@@ -17,6 +18,7 @@ export function createTranscriptionBatchesRouter({
   const handle = callback => async (req, res, next) => {
     try { await callback(req, res, next); }
     catch (error) {
+      if (error.code === 'CONFIGURATION') return res.status(503).json({ error: error.message, code: error.code });
       const status = ERROR_STATUS[error.code] || error.status;
       if (Number.isInteger(status) && status >= 400 && status < 500) {
         return res.status(status).json({ error: error.message, code: error.code, ...(Number.isFinite(error.creditsNeeded) ? { creditsNeeded: error.creditsNeeded } : {}) });
@@ -87,6 +89,15 @@ export function createTranscriptionBatchesRouter({
     const items = await service.archiveItems(req.params.batchId, req.user.id);
     if (!items) return res.status(404).json({ error: '묶음 작업을 찾을 수 없습니다.' });
     const result = archive({ items, allowPartial });
+    if (result.pendingFiles?.length) {
+      // Bind confirmation to the exact, server-owned snapshot. Another
+      // editor may replace the missing lines without changing their count.
+      const revision = createHash('sha256').update(JSON.stringify([req.params.batchId, items])).digest('hex');
+      if (req.body?.acknowledgedRevision !== revision) {
+        return res.status(409).json({ code: 'PENDING_TIMING', files: result.pendingFiles, revision,
+          error: '시간 미확정 대사가 있습니다. 제외할 대사 수를 확인해 주세요.' });
+      }
+    }
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
     res.setHeader('X-Completed-Files', String(result.completedCount));

@@ -22,7 +22,7 @@ async function fixture(t) {
     start: async params => { calls.push(['start', params]); return { ...batch, status: 'queued' }; },
     retry: async params => { calls.push(['retry', params]); throw Object.assign(new Error('완료한 파일은 재시도할 수 없습니다.'), { code: 'TB409' }); },
     cancel: async (...params) => { calls.push(['cancel', ...params]); return { ...batch, status: 'cancelled' }; },
-    archiveItems: async (key, user) => { calls.push(['archive', key, user]); return key === id ? [{ label: '인물', status: 'completed', segments: [{ start: 12.345, end: 12.678, text: latest }] }] : null; },
+    archiveItems: async (key, user) => { calls.push(['archive', key, user]); return key === id ? [{ label: '인물', status: 'completed', segments: Array.isArray(latest) ? latest : [{ start: 12.345, end: 12.678, text: latest }] }] : null; },
   };
   const app = express();
   app.use(express.json());
@@ -38,6 +38,26 @@ async function fixture(t) {
   const request = (path = '', options = {}) => fetch(base + path, { ...options, headers: { Authorization: 'Bearer synthetic', 'Content-Type': 'application/json', ...options.headers }, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
   return { id, itemId, owner, calls, request, uploadCalls: () => uploadCalls, setLatest: value => { latest = value; }, setCreateError: value => { createError = value; } };
 }
+
+test('ZIP acknowledgement is invalidated even by a same-count replacement in the saved track', async t => {
+  const f = await fixture(t);
+  const post = acknowledgedRevision => f.request(`/${f.id}/archive`, { method:'POST', body:{acknowledgedRevision} });
+  const rows = [{ start:1,end:1,text:'응',scribeTurn:0 },{start:2,end:3,text:'합성 대사',scribeTurn:1}];
+  f.setLatest(rows);
+  const refused = await post();
+  assert.equal(refused.status,409);
+  const {files,revision} = await refused.json();
+  assert.deepEqual(files,[{number:1,label:'인물',count:1}]);
+  assert.match(revision,/^[0-9a-f]{64}$/);
+  rows[0].text='다른 내용';
+  const stale = await post(revision);
+  assert.equal(stale.status,409);
+  const fresh = await stale.json();
+  assert.notEqual(fresh.revision,revision);
+  assert.equal((await post(fresh.revision)).status,200);
+  rows[0].end=1.25;
+  assert.equal((await post()).status,200);
+});
 
 test('batch routes use the authenticated owner and preserve staged/start separation', async t => {
   const f = await fixture(t);

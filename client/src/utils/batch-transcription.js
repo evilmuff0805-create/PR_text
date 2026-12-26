@@ -71,6 +71,13 @@ export function createBatchApi({ getToken, fetchImpl = fetch }) {
     try { data = await response.json(); } catch { data = {}; }
     if (!response.ok) {
       const error = new Error(data.error || '묶음 작업 요청을 확인하지 못했습니다. 상태를 확인한 뒤 다시 시도해 주세요.');
+      if (response.status === 409 && data.code === 'PENDING_TIMING' && Array.isArray(data.files)
+        && data.files.length && data.files.length <= MAX_BATCH_FILES && /^[0-9a-f]{64}$/.test(data.revision)
+        && data.files.every(f => Number.isInteger(f?.number) && f.number > 0 && f.number <= MAX_BATCH_FILES
+          && Number.isSafeInteger(f.count) && f.count > 0 && typeof f.label === 'string')) {
+        error.pendingFiles = data.files;
+        error.revision = data.revision;
+      }
       error.status = response.status; error.code = data.code; throw error;
     }
     return data;

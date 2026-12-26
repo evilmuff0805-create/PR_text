@@ -59,6 +59,18 @@ test('subtitle payload bounds optional sentence-polish restoration metadata and 
   } }]), /복원 정보/u);
 });
 
+test('ZIP warning counts legacy and explicit points, including tracks without timed speech', () => {
+  const legacy = {start:1,end:1,text:'확인',scribeTurn:0};
+  const explicit = {start:2,end:2,text:'하나',scribeTimingMissing:true,speaker:0};
+  const restored = {...explicit,end:2.4};
+  const archive = createBatchSrtArchive({items:[item('하나',[legacy]),item('둘',[explicit,restored])]});
+  assert.deepEqual(archive.pendingFiles,[{number:1,label:'하나',count:1},{number:2,label:'둘',count:1}]);
+  const guide = unzipStored(archive.buffer).get('사용안내.txt');
+  assert.equal(archive.includedSrtCount,1);
+  assert.match(guide,/01\. 하나: 시간이 확정된 대사 없음/);
+  assert.equal(guide.match(/시간 미확정 대사 1개 제외/g).length,2);
+});
+
 test('batch ZIP keeps independent millisecond timelines, silence and simultaneous speech', () => {
   const first = item('첫 번째 인물', [
     { start: 0.25, end: 0.4, text: '네' },

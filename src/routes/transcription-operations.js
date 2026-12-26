@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import uploadMiddleware from '../middleware/upload.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { scribeEnabled } from '../services/scribe.js';
 import {
   cancelQueuedTranscriptionOperation,
   createAndQueueTranscriptionOperation,
@@ -35,8 +36,9 @@ router.post('/', authMiddleware, upload, async (req, res, next) => {
       }));
       return res.status(202).json({ operationId: queued.operationId, status: queued.status, creditsRemaining: queued.creditsRemaining });
     } catch (error) {
-      // Keep formats whose duration cannot be read on the existing synchronous
-      // route until a separately reviewed provisional-reservation design exists.
+      if (error.code === 'CONFIGURATION') return res.status(503).json({ error: error.message, code: error.code });
+      // Only the existing OpenAI path can derive a duration after transcription.
+      if (error.code === 'DURATION_UNKNOWN' && scribeEnabled()) return res.status(422).json({ error: error.message });
       if (['DURATION_UNKNOWN', 'LEGACY_MODE'].includes(error.code)) {
         return res.status(409).json({
           error: '파일 길이를 확인하지 못해 기존 변환 방식으로 전환합니다.', legacyFallback: true,
