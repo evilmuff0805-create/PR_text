@@ -18,6 +18,11 @@
   margin-bottom: 14px;
 }
 
+.upload-workspace > .premiere-cuts {
+  margin-top: 18px;
+  background: var(--bg-secondary);
+}
+
 .premiere-cuts__heading,
 .premiere-cuts__actions {
   display: flex;
@@ -36,7 +41,13 @@
 
 .premiere-cuts__actions button {
   padding: 7px 12px;
-  min-height: 40px;
+  min-height: 44px;
+}
+
+.premiere-cuts__actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .premiere-cuts select {

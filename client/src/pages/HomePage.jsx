@@ -378,6 +378,10 @@ export default function HomePage() {
         )}
       </div>
 
+      {!diarize && <PremiereCuts key={`${user?.id}:${fileSelectionRef.current}`} beforeUpload
+        disabled={!attachXml} hasAudio={Boolean(displayFile)} loginRequired={!user?.id}
+        selection={premiere} onChange={setPremiere} durationSeconds={durationSeconds} />}
+
       <section className="conversion-options" aria-label="변환 옵션">
       <div className="conversion-options__field">
         <label htmlFor="transcription-language">
@@ -435,8 +439,6 @@ export default function HomePage() {
           )}
         </div>
       </label>
-      {attachXml && <PremiereCuts key={`${user.id}:${fileSelectionRef.current}`} beforeUpload
-        selection={premiere} onChange={setPremiere} durationSeconds={durationSeconds} />}
       </section>
 
       {/* 변환 버튼 */}

@@ -58,6 +58,19 @@ export function isKoreanDependentPredicateTail(previousText, tailText) {
   return dependentPredicatePair(previousWord, firstWord(tail));
 }
 
+// A single short noun with a copula can complete a preceding modifier.
+// A bare 는 can also be a topic particle, so require a known verb ending.
+export function isKoreanNominalTail(before, after) {
+  const head = singleLine(before);
+  const tail = singleLine(after);
+  if (!/[가-힣]$/u.test(head) || !/^[가-힣]{1,4}(?:이에요|예요|입니다|이죠|이었어요|였어요)[.。]?$/u.test(tail)
+    || /^(?:아니|저예요|나예요|저입니다|접니다|뭐예요|누구예요|맞습니다)/u.test(tail)) return false;
+  const word = lastWord(head);
+  if (word.endsWith('는')) return /(?:하|되|있|없|먹|받|듣|읽|찾|만드|즐기|부르|나오|들어가)는$/u.test(word)
+    || /^(?:보|가|오|주|쓰|사|살아가|걸어가|돌아오|다니|바라보|지켜보)는$/u.test(word);
+  return ADNOMINAL_END.test(word) || /^(?:만든|지은|찍은|입은|먹은|받은|본|나온)$/u.test(word);
+}
+
 export function koreanSubtitleBoundaryCost(before, after) {
   const word = lastWord(before);
   const next = firstWord(after);

@@ -1,5 +1,6 @@
 // Apply only a plan bound to the original, unmodified editor rows. The
 // grouping never becomes input to transcription, word alignment or TXT.
+import { isKoreanNominalTail } from './korean-subtitle.js';
 import { mergeSubtitleReviews } from './subtitle-review.js';
 
 const EPS = 1e-9;
@@ -22,20 +23,24 @@ export function plannable(row) {
 // questions, answers and backchannels even within an ASR-assigned turn.
 export function joinScore(a, b, left, right) {
   if (!plannable(a) || !plannable(b) || a.scribeTurn !== b.scribeTurn
-    || a.end > b.start || b.start - a.end > .3 + EPS || left.end !== right.start
+    || a.end > b.start || b.start - a.end > 1 + EPS || left.end !== right.start
     || left.start !== a.start || right.start !== b.start || right.end < b.end
     || question.test(a.text) || question.test(b.text)) return 0;
   const first = plain(a.text), last = plain(b.text);
   const width = left.text.length + 1 + right.text.length;
   const duration = right.end - left.start;
   const head = right.start - left.start, tail = right.end - right.start;
-  if (width > 28 || duration < .6 - EPS || duration > 3.6 + EPS || width > 18 * duration + EPS
-    || Math.min(head, tail) >= .8 - EPS || !/[가-힣]/u.test(first) || !/[가-힣]/u.test(last)
+  if (width > 28 || duration < .6 - EPS || width > 18 * duration + EPS
+    || !/[가-힣]/u.test(first) || !/[가-힣]/u.test(last)
     || answer.test(first) || answer.test(last) || /^(네|예|응|아니요|아뇨|맞아요)(?:[\s.,]|$)/u.test(b.text)
     || /(?:님|씨|선생|사장|감독)$/u.test(first) || /^(?:안녕|반갑|감사|고맙|어서오)/u.test(last)
     || first === last || /^(그래서|근데|그러니까|이거는|저거는|그거는|그런데|저|이제|그리고)$/u.test(last)
     || (/(?:고|만|는|은|를|을|이|가|에서|같이|는데|니까|지만|면|까지|부터|처럼|때문에)$/u.test(last)
       && !/[^.][.。-]$/u.test(b.text) && /[^.][.。]$/u.test(a.text))) return 0;
+  // Unlike a new sentence, a short nominal ending completes the same
+  // phrase. Only use an existing hold, never extend the spoken interval.
+  if (duration <= 4 + EPS && tail <= 1.2 + EPS && isKoreanNominalTail(a.text, b.text)) return 12;
+  if (b.start - a.end > .3 + EPS || duration > 3.6 + EPS || Math.min(head, tail) >= .8 - EPS) return 0;
   const restart = (first.length >= 2 && last.startsWith(first))
     || /(?:\.{2,}|…|[-–])$/u.test(a.text.trim());
   const continuation = !/[.。]$/u.test(a.text.trim()) || /(?:지만|는데|니까|하면|하면요|하고|이라서|거나|해서|다가|라고|인데|으며)[.]$/u.test(a.text)

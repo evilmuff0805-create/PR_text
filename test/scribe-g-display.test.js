@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseScribeResponse } from '../src/services/scribe-segments.js';
 import { planScribeDisplay, voicedDisplayEnd } from '../src/services/scribe-g.js';
-import { buildSubtitleCues, generateASS, generateSRT, generateTXT, SUBTITLE_SOURCE_INDICES } from '../src/services/subtitle.js';
+import { buildSubtitleCues, generateASS, generatePremiereSRT, generateSRT, generateTXT, SUBTITLE_SOURCE_INDICES } from '../src/services/subtitle.js';
 import { orderedTimingRows, subtitleEditSignature } from '../client/src/utils/subtitle-review.js';
 import { readResultDraft, writeResultDraft } from '../client/src/utils/result-drafts.js';
 import { scribeDisplayReview } from '../client/src/utils/scribe-display-review.js';
@@ -19,6 +19,48 @@ function fixture(a = '처음...', b = '처음부터요.', gap = .1, speaker = 'o
 async function plan(f = fixture(), flags = {}) {
   return (await planScribeDisplay({ segments: f.segments, summary: {} }, { sourceSegments: f.sourceSegments, ...flags })).segments;
 }
+
+function phrase(head, tail, gap = .82, speaker = 'one') {
+  const words = [
+    { type: 'word', text: head, start: 1, end: 3.24, speaker_id: 'one' },
+    { type: 'spacing', text: ' ', start: 3.24, end: 3.24 + gap, speaker_id: 'one' },
+    { type: 'word', text: tail, start: 3.24 + gap, end: 3.72 + gap, speaker_id: speaker },
+  ];
+  const { segments } = parseScribeResponse({ words, text: head + ' ' + tail, language_code: 'ko' });
+  return { sourceSegments: segments, segments: segments.map(({ sourceWords, ...r }) => ({ ...r, timingSource: 'word' })) };
+}
+
+test('a short nominal predicate completes a verified modifier without changing source times or repeated words', async () => {
+  for (const [head, tail, gap] of [
+    ['여기 그 그 동네에서 축제 하는', '날이에요.', .82], ['우리가 직접 만든', '작품입니다.', 1],
+    ['처음 보는', '풍경이죠.', .76], ['제가 사는', '동네예요.', .7], ['준비했던', '요리예요.', .31],
+  ]) {
+    const f = phrase(head, tail, gap);
+    assert.equal(f.segments.length, 2);
+    const result = await plan(f);
+    const [merged, extra] = buildSubtitleCues(result);
+    assert.equal(extra, undefined);
+    assert.deepEqual([merged.start, merged.end, merged.text], [1, f.segments[1].end, head + ' ' + tail.slice(0, -1)]);
+    assert.equal(generateTXT(result), generateTXT(f.segments));
+    assert.ok(generateASS(result).includes(merged.text));
+    assert.equal(generatePremiereSRT(result, { timebase: 30, ntsc: false, cuts: [150], protectedRanges: [] }).content, generateSRT(result));
+    assert.deepEqual(await plan(f, { batch: true }), f.segments);
+    assert.deepEqual(buildSubtitleCues(result, { holdShortGaps: false }), buildSubtitleCues(f.segments, { holdShortGaps: false }));
+    assert.equal(buildSubtitleCues([{ ...result[0], scribeKeepSeparate: true }, result[1]]).length, 2);
+  }
+});
+
+test('nominal grouping does not cross speaker, topic, sentence, answer, long pause or line limit', async () => {
+  for (const f of [
+    phrase('내가 만든', '작품이에요.', .82, 'two'), phrase('내가 만든', '작품이에요.', 1.001),
+    phrase('지금 하는', '일이에요?'), phrase('하는.', '날이에요.'), phrase('처음 보는', '아니에요.'),
+    phrase('이번 여행은 일본', '내일이에요.'), phrase('오늘은', '일요일이에요.'), phrase('저는', '학생입니다.'),
+    phrase('오늘 제가 여기 처음 와서 직접 정성껏 만든', '작품이에요.'),
+    phrase('조금 쉬었는데', '날이에요.'), phrase('여기서 하는', '다른 이야기예요.'),
+  ]) {
+    assert.deepEqual(await plan(f), f.segments);
+  }
+});
 
 test('G keeps raw rows, exact repetition and TXT. Only ordinary timed display coalesces the two fragments', async () => {
   const f = fixture(), before = structuredClone(f.segments), result = await plan(f);
